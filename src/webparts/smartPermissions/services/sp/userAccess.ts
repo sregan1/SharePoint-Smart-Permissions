@@ -417,39 +417,27 @@ export async function getUserAccess(client: SpApiClient,
     // ── Lists & libraries ──
     onProgress('Loading lists and libraries…');
     let libs: any[] = [];
-    let libsHaveRoles = false;
     let libsLoaded = false;
     const libFilterClause = includeHidden
       ? ''
       : `$filter=${encodeURIComponent('Hidden eq false')}&`;
 
+    // Lists only, without expanding every list's role assignments: lists that inherit would
+    // each return their (inherited) assignments, which makes this one response huge on sites
+    // with hundreds of lists. The assignments of the lists that actually have unique
+    // permissions are read individually below, through the shared capped queue.
     try {
       libs = await client.getJsonPaged(
         `${siteUrl}/_api/web/lists` +
           `?${libFilterClause}` +
           `$select=Title,BaseTemplate,HasUniqueRoleAssignments,NoCrawl,IsSiteAssetsLibrary,RootFolder/ServerRelativeUrl` +
-          `,RoleAssignments/Member/Id,RoleAssignments/Member/LoginName,RoleAssignments/Member/Title,RoleAssignments/Member/PrincipalType` +
-          `,RoleAssignments/RoleDefinitionBindings/Name,RoleAssignments/RoleDefinitionBindings/RoleTypeKind` +
-          `&$expand=RootFolder,RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings` +
-          `&$top=500`,
+          `&$expand=RootFolder&$top=500`,
         signal,
       );
-      libsHaveRoles = true;
       libsLoaded = true;
     } catch {
-      try {
-        libs = await client.getJsonPaged(
-          `${siteUrl}/_api/web/lists` +
-            `?${libFilterClause}` +
-            `$select=Title,BaseTemplate,HasUniqueRoleAssignments,NoCrawl,IsSiteAssetsLibrary,RootFolder/ServerRelativeUrl` +
-            `&$expand=RootFolder&$top=500`,
-          signal,
-        );
-        libsLoaded = true;
-      } catch {
-        // No list data at all: nothing below the site level could be checked.
-        ctx.flags.incomplete = true;
-      }
+      // No list data at all: nothing below the site level could be checked.
+      ctx.flags.incomplete = true;
     }
 
     if (!includeHidden) {
@@ -492,11 +480,7 @@ export async function getUserAccess(client: SpApiClient,
           if (lib.HasUniqueRoleAssignments) {
             ctx.flags.uniqueBelow++;
             let libRas: any[];
-            if (libsHaveRoles) {
-              libRas = valueArray(lib.RoleAssignments);
-            } else if (libUrl) {
-              // The expanded list query fell back, so this list's assignments weren't
-              // loaded — fetch them directly instead of skipping the list.
+            if (libUrl) {
               const raData = await client.getJson(
                 `${listApi(siteUrl, libUrl)}/RoleAssignments?$expand=Member,RoleDefinitionBindings&$select=${RA_SELECT}`, 0, signal
               );

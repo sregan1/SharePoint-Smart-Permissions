@@ -66,6 +66,20 @@ const useStyles = makeStyles({
       gridTemplateColumns: '1fr',
     },
   },
+  twoColNarrow: {
+    gridTemplateColumns: '1fr',
+  },
+  treePanelNarrow: {
+    borderRight: 'none',
+    paddingRight: 0,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    paddingBottom: tokens.spacingVerticalM,
+    maxHeight: '300px',
+  },
+  permPanelNarrow: {
+    paddingLeft: 0,
+    maxHeight: 'none',
+  },
   treePanel: {
     borderRight: `1px solid ${tokens.colorNeutralStroke2}`,
     paddingRight: tokens.spacingHorizontalM,
@@ -175,6 +189,9 @@ interface TreeNodeProps {
   showUniqueOnly: boolean;
   filterExternalOnly: boolean;
   externalAccessUrls: Set<string>;
+  /** Position among the visible siblings (1-based) and how many there are, for assistive tech. */
+  posInSet?: number;
+  setSize?: number;
   /**
    * Bumped by the parent on every in-place node mutation. Not read directly —
    * its purpose is to be a prop that changes on every tree mutation, so that
@@ -199,12 +216,28 @@ const TreeNode: React.FC<TreeNodeProps> = ({
   showUniqueOnly,
   filterExternalOnly,
   externalAccessUrls,
+  posInSet,
+  setSize,
   structureVersion,
 }) => {
   const styles = useStyles();
   const expanded = expandedUrls.has(node.serverRelativeUrl);
 
   const isSelected = node.serverRelativeUrl === selectedUrl;
+
+  // The children as rendered (after the active filters), so the group, its owner link and the
+  // sibling counts below all agree.
+  const visibleChildren = expanded
+    ? node.children.filter((c) =>
+        (!showUniqueOnly || c.hasUniquePermissions || c.hasUniquePermissionsBelow) &&
+        (!filterExternalOnly || c.hasExternalUsers || c.hasExternalUsersBelow))
+    : [];
+  // Ids tie the row to its child group and to a load error, since the group is rendered as a
+  // sibling of the row (inside a role="none" wrapper), not inside it.
+  const domKey = encodeURIComponent(node.serverRelativeUrl).replace(/%/g, '_');
+  const groupId = `tree-group-${domKey}`;
+  const errorId = `tree-error-${domKey}`;
+  const showError = expanded && !!node.loadError;
 
   return (
     <div role="none">
@@ -213,6 +246,11 @@ const TreeNode: React.FC<TreeNodeProps> = ({
         aria-expanded={node.isFolder && node.hasChildren ? expanded : undefined}
         aria-selected={isSelected}
         aria-level={depth + 1}
+        aria-posinset={posInSet}
+        aria-setsize={setSize}
+        aria-owns={visibleChildren.length > 0 ? groupId : undefined}
+        aria-busy={node.isLoading || undefined}
+        aria-describedby={showError ? errorId : undefined}
         tabIndex={node.serverRelativeUrl === focusedUrl ? 0 : -1}
         ref={(el) => registerRef(node.serverRelativeUrl, el)}
         className={`${styles.treeNode} ${isSelected ? styles.treeNodeSelected : ''}`}
@@ -290,8 +328,9 @@ const TreeNode: React.FC<TreeNodeProps> = ({
         )}
       </div>
 
-      {expanded && node.loadError && (
+      {showError && (
         <div
+          id={errorId}
           role="none"
           style={{
             paddingInlineStart: `${(depth + 1) * 16 + 24}px`,
@@ -303,17 +342,15 @@ const TreeNode: React.FC<TreeNodeProps> = ({
         </div>
       )}
 
-      {expanded && node.children.length > 0 && (
-        <div role="group">
-          {node.children
-            .filter((c) =>
-              (!showUniqueOnly || c.hasUniquePermissions || c.hasUniquePermissionsBelow) &&
-              (!filterExternalOnly || c.hasExternalUsers || c.hasExternalUsersBelow)
-            )
-            .map((child) => (
+      {visibleChildren.length > 0 && (
+        <div role="group" id={groupId}>
+          {visibleChildren
+            .map((child, index) => (
               <TreeNode
                 key={child.serverRelativeUrl}
                 node={child}
+                posInSet={index + 1}
+                setSize={visibleChildren.length}
                 depth={depth + 1}
                 selectedUrl={selectedUrl}
                 focusedUrl={focusedUrl}
@@ -376,6 +413,23 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
   const [expandedUrls, setExpandedUrls] = React.useState<Set<string>>(new Set());
   const [focusedUrl, setFocusedUrl] = React.useState('');
   const nodeRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  // True while keyboard focus is somewhere in the tree (set by focus/blur on the container).
+  const treeHadFocusRef = React.useRef(false);
+
+  // Layout follows the width of this part, not the window: it is usually placed in a page
+  // section that is much narrower than the viewport.
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = React.useState(false);
+  React.useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      if (width > 0) setNarrow(width < 700);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const [showUniqueOnly, setShowUniqueOnly] = React.useState(false);
   const [filterExternalOnly, setFilterExternalOnly] = React.useState(false);
   const [externalAccessUrls, setExternalAccessUrls] = React.useState<Set<string>>(new Set());
@@ -654,6 +708,8 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
     (!showUniqueOnly || !!n.hasUniquePermissions || !!n.hasUniquePermissionsBelow) &&
     (!filterExternalOnly || !!n.hasExternalUsers || !!n.hasExternalUsersBelow);
 
+  const visibleRoots = rootNodes.filter(nodeVisible);
+
   // Flat list of currently rendered nodes, mirroring the render filters —
   // this is the keyboard navigation order. Memoized: this previously walked
   // the entire (possibly large) tree on every Arrow/Home/End keypress.
@@ -675,7 +731,13 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
   React.useEffect(() => {
     if (flattenVisible.length === 0) return;
     if (!flattenVisible.some((n) => n.serverRelativeUrl === focusedUrl)) {
-      setFocusedUrl(flattenVisible[0].serverRelativeUrl);
+      const first = flattenVisible[0].serverRelativeUrl;
+      setFocusedUrl(first);
+      // The focused row was just removed (collapsed or filtered away), which drops DOM focus
+      // to <body>. If the user was in the tree, put it back on the row that took over.
+      if (treeHadFocusRef.current && (!document.activeElement || document.activeElement === document.body)) {
+        window.requestAnimationFrame(() => nodeRefs.current.get(first)?.focus());
+      }
     }
   }, [flattenVisible, focusedUrl]);
 
@@ -989,7 +1051,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} ref={rootRef}>
       {/* Header */}
       <div className={styles.header}>
         <Button
@@ -1108,9 +1170,9 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
             </MessageBar>
           )}
 
-          <div className={styles.twoCol}>
+          <div className={`${styles.twoCol}${narrow ? ` ${styles.twoColNarrow}` : ''}`}>
             {/* Tree panel */}
-            <div className={styles.treePanel}>
+            <div className={`${styles.treePanel}${narrow ? ` ${styles.treePanelNarrow}` : ''}`}>
               {treeStatus && (
                 <Body1 role="status" style={{ color: tokens.colorNeutralForeground3 }}>
                   {treeStatus}
@@ -1120,13 +1182,21 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
                 role="tree"
                 aria-label={strings.FoldersAndFilesLabel}
                 onKeyDown={handleTreeKeyDown}
+                onFocus={() => { treeHadFocusRef.current = true; }}
+                onBlur={(e) => {
+                  // Only a move to a real element outside the tree counts as leaving it; a row
+                  // being removed from the DOM has no relatedTarget and must not clear this.
+                  const next = e.relatedTarget as Node | null;
+                  if (next && !e.currentTarget.contains(next)) treeHadFocusRef.current = false;
+                }}
               >
-              {rootNodes
-                .filter(nodeVisible)
-                .map((node) => (
+              {visibleRoots
+                .map((node, index) => (
                   <TreeNode
                     key={node.serverRelativeUrl}
                     node={node}
+                    posInSet={index + 1}
+                    setSize={visibleRoots.length}
                     depth={0}
                     selectedUrl={selectedNode?.serverRelativeUrl ?? ''}
                     focusedUrl={focusedUrl}
@@ -1144,7 +1214,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
             </div>
 
             {/* Permissions panel */}
-            <div className={styles.permPanel}>
+            <div className={`${styles.permPanel}${narrow ? ` ${styles.permPanelNarrow}` : ''}`}>
               {!selectedNode && (
                 <Body1 style={{ color: tokens.colorNeutralForeground3 }}>
                   {strings.SelectFolderOrFilePrompt}

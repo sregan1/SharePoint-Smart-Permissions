@@ -29,7 +29,7 @@
         "default": "SharePoint Smart Permissions — browser-based permissions reporting and real-time audit"
       },
       "longDescription": {
-        "default": "SharePoint Smart Permissions — browser-based permissions reporting and real-time audit"
+        "default": "SharePoint Smart Permissions audits who has access to what, entirely in the browser with the signed-in user's own rights — no PowerShell and no service accounts. Use the Permissions Explorer to browse libraries and folders and see unique permissions and external users as you go, the Permissions Report to scan a site, its subsites or a whole tenant and export the results to Excel, and User Access to see every location one person can reach and why. Requires Site Owner access (the Manage Permissions right) on the sites you audit."
       },
       "screenshotPaths": [],
       "videoUrl": "",

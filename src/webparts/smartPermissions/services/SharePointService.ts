@@ -48,6 +48,9 @@ export class SharePointService {
    */
   get throttleEventCount(): number { return this.client.throttleEventCount; }
 
+  /** Number of collections probably read only in part (see SpApiClient.truncationCount). */
+  get truncationCount(): number { return this.client.truncationCount; }
+
   runConcurrent<T>(
     tasks: (() => Promise<T | undefined>)[],
     concurrency = 5,

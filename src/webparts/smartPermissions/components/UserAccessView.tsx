@@ -314,6 +314,12 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
   const [scanElapsed, setScanElapsed] = React.useState(0);
   const timerRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Move focus into the History panel when it opens (see the same effect in the Report view).
+  const historyPanelRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (showHistory) historyPanelRef.current?.focus();
+  }, [showHistory]);
+
   const abortRef = React.useRef<AbortController | null>(null);
   const mountedRef = React.useRef(true);
   const prefillHandledRef = React.useRef(false);
@@ -580,7 +586,7 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
 
       {/* ── History panel ── */}
       {showHistory && (
-        <div>
+        <div ref={historyPanelRef} tabIndex={-1} role="region" aria-label={strings.HistoryButton} style={{ outline: 'none' }}>
           <div style={{ marginBottom: tokens.spacingVerticalM, display: 'flex', alignItems: 'center' }}>
             <Button appearance="subtle" icon={<ArrowLeft24Regular />} onClick={() => setShowHistory(false)}>
               {strings.BackToScanButton}

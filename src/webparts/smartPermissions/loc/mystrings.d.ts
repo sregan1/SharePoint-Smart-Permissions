@@ -151,6 +151,7 @@ declare interface ISmartPermissionsWebPartStrings {
   BackToHistoryButton: string;
   ComparingLabel: string;
   CompareMismatchWarning: string;
+  CompareIncompleteWarning: string;
   NoPermissionDifferencesFound: string;
   PermissionChangesHeaderSingular: string;
   PermissionChangesHeaderPlural: string;
@@ -236,6 +237,7 @@ declare interface ISmartPermissionsWebPartStrings {
   GroupExpansionSkippedPost: string;
   SharePointAdminCenterPath: string;
   ScanIncompleteItemsMessage: string;
+  PossiblyTruncatedWarning: string;
   FilterByNamePathUserPlaceholder: string;
   FilterResultsLabel: string;
   ExternalUsersOnlyExtLabel: string;

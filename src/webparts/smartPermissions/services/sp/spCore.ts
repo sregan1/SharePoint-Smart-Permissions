@@ -37,6 +37,41 @@ export function listApi(siteUrl: string, serverRelativeUrl: string): string {
   return `${siteUrl}/_api/web/GetListUsingPath(decodedUrl='${encodeURIComponent(odata(serverRelativeUrl))}')`;
 }
 
+// Counting semaphore: at most `max` callers are inside run() at once. A slot is held only for
+// the duration of fn (a single request), never while waiting on other work, so it can be
+// shared by parallel code at several levels without any risk of deadlock.
+export class Semaphore {
+  private active = 0;
+  private readonly waiters: (() => void)[] = [];
+  private readonly max: number;
+  constructor(max: number) {
+    this.max = Math.max(1, Math.floor(max) || 1);
+  }
+
+  private acquire(): Promise<void> {
+    if (this.active < this.max) {
+      this.active++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) next(); // hand the slot straight to the next waiter
+    else this.active--;
+  }
+
+  public async run<T>(fn: () => Promise<T>): Promise<T> {
+    await this.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.release();
+    }
+  }
+}
+
 // Single shared work queue with a global concurrency cap. Unlike nested
 // runConcurrent pools (which multiply: N workers each spawning N more per
 // recursion level), tasks here can enqueue follow-up tasks — e.g. recursive
@@ -291,6 +326,12 @@ export class SpApiClient {
   private circuitOpen = false;
   /** Count of throttled responses seen this session — surfaced for diagnostics. */
   public throttleEventCount = 0;
+  /**
+   * Collections that were probably read only in part: paging hit its safety cap, or a single
+   * full page of a $top-limited query came back with no continuation link (SharePoint then
+   * silently drops the rest). Compare before/after a scan, like throttleEventCount.
+   */
+  public truncationCount = 0;
 
   constructor(context: WebPartContext) {
     this.context = context;
@@ -452,10 +493,20 @@ export class SpApiClient {
   public async getJsonPaged(url: string, signal?: AbortSignal, maxPages = 50): Promise<any[]> {
     const all: any[] = [];
     let next: string | undefined = url;
-    for (let page = 0; next && page < maxPages && !signal?.aborted; page++) {
+    let pages = 0;
+    let lastPageCount = 0;
+    for (; next && pages < maxPages && !signal?.aborted; pages++) {
       const data = await this.getJson(next, 0, signal);
-      all.push(...valueArray(data));
+      const items = valueArray(data);
+      all.push(...items);
+      lastPageCount = items.length;
       next = data?.['odata.nextLink'] ?? data?.['@odata.nextLink'] ?? data?.d?.__next;
+    }
+    if (!signal?.aborted) {
+      const top = parseInt(/[?&]\$top=(\d+)/i.exec(url)?.[1] ?? '', 10);
+      if (next || (pages === 1 && Number.isFinite(top) && top > 0 && lastPageCount >= top)) {
+        this.truncationCount++;
+      }
     }
     return all;
   }

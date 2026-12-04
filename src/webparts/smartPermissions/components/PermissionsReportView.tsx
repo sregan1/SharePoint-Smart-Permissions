@@ -195,6 +195,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   const [roleAssignmentsDenied, setRoleAssignmentsDenied] = React.useState(false);
   const [deniedPaths, setDeniedPaths] = React.useState<string[]>([]);
   const [throttleEvents, setThrottleEvents] = React.useState(0);
+  const [truncatedCollections, setTruncatedCollections] = React.useState(0);
   const [throttleAborted, setThrottleAborted] = React.useState(false);
   const [siteProgress, setSiteProgress] = React.useState<{ scanned: number; total: number } | null>(null);
   const [siteOwners, setSiteOwners] = React.useState<{ title: string; email: string }[]>([]);
@@ -407,8 +408,20 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
       (compareResult.newer.options.libraryUrls ?? []).slice().sort().join('|')
   );
 
+  // A report that was cancelled, throttled or had unreadable items is missing objects; a
+  // comparison against it would present those as removed (or, if newer, as unchanged).
+  const compareIncomplete = compareResult !== null &&
+    !!(compareResult.older.options.incomplete || compareResult.newer.options.incomplete);
+
   const sortIndicator = (col: typeof historySortCol): string =>
     historySortCol !== col ? '' : historySortAsc ? ' ▲' : ' ▼';
+
+  // Opening History or a comparison swaps the whole screen; move focus into the new panel so
+  // keyboard and screen-reader users land there instead of on a control that just vanished.
+  const historyPanelRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (showHistory) historyPanelRef.current?.focus();
+  }, [showHistory, compareResult !== null]);
 
   const abortRef = React.useRef<AbortController | null>(null);
   const mountedRef = React.useRef(true);
@@ -486,6 +499,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     setViewingSaved(null);
     setLiveCount(0);
     setThrottleEvents(0);
+    setTruncatedCollections(0);
     setThrottleAborted(false);
     setSiteProgress(null);
     // A previous run may have left the circuit breaker open; a fresh scan is an
@@ -499,6 +513,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     // The client's throttle counter is cumulative for the session; baseline it
     // so the banner reports throttling from this scan only.
     const throttleAtStart = sp.throttleEventCount;
+    const truncatedAtStart = sp.truncationCount;
 
     try {
       const allSelected = selectedLibraryUrls.size === 0 || selectedLibraryUrls.size === availableLibraries.length;
@@ -539,6 +554,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
       setRoleAssignmentsDenied(raDenied);
       setDeniedPaths(raDeniedPaths);
       setThrottleEvents(sp.throttleEventCount - throttleAtStart);
+      setTruncatedCollections(sp.truncationCount - truncatedAtStart);
       setThrottleAborted(wasThrottleAborted);
       setSiteProgress(allSites ? { scanned: sitesScanned, total: sitesTotal } : null);
       const uniqueCount = scannedEntries.filter((e) => e.hasUniquePermissions).length;
@@ -699,6 +715,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     setRoleAssignmentsDenied(false);
     setDeniedPaths([]);
     setThrottleEvents(0);
+    setTruncatedCollections(0);
     setThrottleAborted(false);
     setSiteProgress(null);
     setFilterText('');
@@ -789,7 +806,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
 
       {/* ── Compare (diff) panel ── */}
       {showHistory && compareResult && (
-        <div>
+        <div ref={historyPanelRef} tabIndex={-1} role="region" aria-label={strings.ComparingLabel} style={{ outline: 'none' }}>
           <div className={styles.row} style={{ marginBottom: tokens.spacingVerticalM }}>
             <Button appearance="subtle" icon={<ArrowLeft24Regular />} onClick={() => setCompareResult(null)}>
               {strings.BackToHistoryButton}
@@ -804,6 +821,14 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
             <MessageBar intent="warning" style={{ marginBottom: tokens.spacingVerticalM }}>
               <MessageBarBody>
                 {strings.CompareMismatchWarning}
+              </MessageBarBody>
+            </MessageBar>
+          )}
+
+          {compareIncomplete && (
+            <MessageBar intent="warning" style={{ marginBottom: tokens.spacingVerticalM }}>
+              <MessageBarBody>
+                {strings.CompareIncompleteWarning}
               </MessageBarBody>
             </MessageBar>
           )}
@@ -950,7 +975,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
 
       {/* ── History panel ── */}
       {showHistory && !compareResult && (
-        <div>
+        <div ref={historyPanelRef} tabIndex={-1} role="region" aria-label={strings.HistoryButton} style={{ outline: 'none' }}>
           <div className={styles.row} style={{ marginBottom: tokens.spacingVerticalM }}>
             <Button appearance="subtle" icon={<ArrowLeft24Regular />} onClick={() => setShowHistory(false)}>
               {strings.BackToScanButton}
@@ -1340,6 +1365,12 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                   {strings.ResultsBelowCoverOnlyPre} <strong>{strings.NotWord}</strong> {strings.ResultsBelowCoverOnlyPost}{' '}
                   <strong>{strings.ConcurrentRequestsWord}</strong> {strings.SetTo1Or2InSettings}
                 </MessageBarBody>
+              </MessageBar>
+            )}
+
+            {truncatedCollections > 0 && (
+              <MessageBar intent="warning">
+                <MessageBarBody>{strings.PossiblyTruncatedWarning}</MessageBarBody>
               </MessageBar>
             )}
 

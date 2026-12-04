@@ -430,7 +430,7 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
                   value={editUrl}
                   onChange={(_, d) => setEditUrl(d.value)}
                   placeholder={strings.SiteUrlPlaceholder}
-                  style={{ minWidth: '200px', maxWidth: '400px', flexGrow: 1 }}
+                  style={{ minWidth: '80px', maxWidth: '400px', flexGrow: 1 }}
                   onKeyDown={(e) => { if (e.key === 'Enter') handleConnect(); }}
                 />
                 <Button appearance="secondary" onClick={handleConnect} disabled={!editUrl.trim()}>

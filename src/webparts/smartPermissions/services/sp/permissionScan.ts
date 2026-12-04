@@ -2,7 +2,7 @@ import {
   UserPermissionInfo, PermissionEntry, ReportOptions, ReportScope, ObjectType, ScanProgress,
 } from '../../models/models';
 import {
-  SpApiClient, TaskQueue, valueArray, isPermissionDenied, isSystemLibrary, isLibraryTemplate,
+  SpApiClient, TaskQueue, Semaphore, valueArray, isPermissionDenied, isSystemLibrary, isLibraryTemplate,
   folderApi, fileApi, listApi, toPermissionInfoList, isSystemFolder,
 } from './spCore';
 import { getAllSites } from './siteDiscovery';
@@ -38,6 +38,9 @@ export async function scanPermissions(client: SpApiClient,
       deniedPaths: [],
       throttleAborted: false,
       memberCache: new Map<string, UserPermissionInfo[]>(),
+      // Every request of the scan goes through this, so the parallelism added at each level
+      // of the folder walk still never exceeds the user's concurrency setting in total.
+      limiter: new Semaphore(client.scanConcurrency),
     };
     const emit0 = (message: string): void =>
       onProgress({ message, scanned: entries.length, libsDone: 0, libsTotal: 0 });
@@ -89,6 +92,13 @@ export async function scanPermissions(client: SpApiClient,
      * security group that appears on hundreds of sites is fetched once, not once per site.
      */
     memberCache?: Map<string, UserPermissionInfo[]>;
+    /** Scan-wide cap on requests in flight (see scanPermissions). */
+    limiter?: Semaphore;
+  }
+
+  // Runs one request through the scan's shared limiter, when there is one.
+  function limited<T>(flags: ScanFlags | undefined, fn: () => Promise<T>): Promise<T> {
+    return flags?.limiter ? flags.limiter.run(fn) : fn();
   }
 
   // Scans a web and, when includeSubsites is set, recurses depth-first into
@@ -252,11 +262,11 @@ async function scanSite(client: SpApiClient,
           let libIncomplete = sitePerms === UNKNOWN_PERMS;
           if (lib.HasUniqueRoleAssignments && libUrl) {
             try {
-              const raData = await client.getJson(
+              const raData = await limited(flags, () => client.getJson(
                 `${listApi(siteUrl, libUrl)}/RoleAssignments` +
                   `?$expand=Member,RoleDefinitionBindings` +
                   `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
-              );
+              ));
               libPerms = toPermissionInfoList(valueArray(raData));
               libIncomplete = false; // its own ACL was read
             } catch (err: any) {
@@ -432,19 +442,19 @@ async function walkFolder(client: SpApiClient,
 
     const fetchEnriched = (): Promise<[any[], any[]]> =>
       Promise.all([
-        client.getJsonPaged(
+        limited(flags, () => client.getJsonPaged(
           `${apiBase}/Folders` +
             `?$select=Name,ServerRelativeUrl,ItemCount,ListItemAllFields/HasUniqueRoleAssignments` +
             `&$expand=ListItemAllFields&$top=2000`,
           signal,
-        ),
+        )),
         options.scope === ReportScope.Item
-          ? client.getJsonPaged(
+          ? limited(flags, () => client.getJsonPaged(
               `${apiBase}/Files` +
                 `?$select=Name,ServerRelativeUrl,ListItemAllFields/HasUniqueRoleAssignments` +
                 `&$expand=ListItemAllFields&$top=2000`,
               signal,
-            )
+            ))
           : Promise.resolve([]),
       ]);
 
@@ -464,15 +474,15 @@ async function walkFolder(client: SpApiClient,
         if (signal?.aborted) return;
         try {
           [subFolders, files] = await Promise.all([
-            client.getJsonPaged(
+            limited(flags, () => client.getJsonPaged(
               `${apiBase}/Folders?$select=Name,ServerRelativeUrl,ItemCount&$top=2000`,
               signal,
-            ),
+            )),
             options.scope === ReportScope.Item
-              ? client.getJsonPaged(
+              ? limited(flags, () => client.getJsonPaged(
                   `${apiBase}/Files?$select=Name,ServerRelativeUrl&$top=2000`,
                   signal,
-                )
+                ))
               : Promise.resolve([]),
           ]);
         } catch {
@@ -496,6 +506,33 @@ async function walkFolder(client: SpApiClient,
 
     const visibleFolders = subFolders.filter((f: any) => !isSystemFolder(f.Name));
 
+    // Read every unique item's ACL at this level concurrently instead of one at a time. The
+    // requests go through the scan's shared limiter, so the total in flight still respects the
+    // concurrency setting; results are consumed below in the original order, so the entries
+    // (and their parent-before-child ordering) are unchanged.
+    type AclResult = { perms: UserPermissionInfo[] } | { err: unknown };
+    const readAcl = (itemApi: string): Promise<AclResult> =>
+      limited(flags, () => client.getJson(
+        `${itemApi}/ListItemAllFields/RoleAssignments` +
+          `?$expand=Member,RoleDefinitionBindings` +
+          `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
+      )).then(
+        (raData): AclResult => ({ perms: toPermissionInfoList(valueArray(raData)) }),
+        (err): AclResult => ({ err }),
+      );
+    const folderAcls = new Map<any, Promise<AclResult>>();
+    const fileAcls = new Map<any, Promise<AclResult>>();
+    if (uniquePermsLoaded) {
+      for (const f of visibleFolders) {
+        if (f.ListItemAllFields?.HasUniqueRoleAssignments) folderAcls.set(f, readAcl(folderApi(siteUrl, f.ServerRelativeUrl)));
+      }
+      if (options.scope === ReportScope.Item) {
+        for (const f of files) {
+          if (f.ListItemAllFields?.HasUniqueRoleAssignments) fileAcls.set(f, readAcl(fileApi(siteUrl, f.ServerRelativeUrl)));
+        }
+      }
+    }
+
     for (const subfolder of visibleFolders) {
       if (signal?.aborted) break;
 
@@ -507,14 +544,12 @@ async function walkFolder(client: SpApiClient,
       let hasUnique = false;
       let folderIncomplete = branchIncomplete;
 
-      if (uniquePermsLoaded && subfolder.ListItemAllFields?.HasUniqueRoleAssignments) {
+      const folderAcl = folderAcls.get(subfolder);
+      if (folderAcl) {
         try {
-          const raData = await client.getJson(
-            `${folderApi(siteUrl, subfolder.ServerRelativeUrl)}/ListItemAllFields/RoleAssignments` +
-              `?$expand=Member,RoleDefinitionBindings` +
-              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
-          );
-          folderPerms = toPermissionInfoList(valueArray(raData));
+          const acl = await folderAcl;
+          if ('err' in acl) throw acl.err;
+          folderPerms = acl.perms;
           entryPerms = folderPerms;
           hasUnique = true;
           // Its own ACL was read, so it is complete even below an unreadable parent
@@ -580,14 +615,12 @@ async function walkFolder(client: SpApiClient,
       let hasUnique = false;
       let fileIncomplete = branchIncomplete;
 
-      if (uniquePermsLoaded && file.ListItemAllFields?.HasUniqueRoleAssignments) {
+      const fileAcl = fileAcls.get(file);
+      if (fileAcl) {
         try {
-          const raData = await client.getJson(
-            `${fileApi(siteUrl, file.ServerRelativeUrl)}/ListItemAllFields/RoleAssignments` +
-              `?$expand=Member,RoleDefinitionBindings` +
-              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
-          );
-          filePerms = toPermissionInfoList(valueArray(raData));
+          const acl = await fileAcl;
+          if ('err' in acl) throw acl.err;
+          filePerms = acl.perms;
           hasUnique = true;
           fileIncomplete = false; // own ACL read; see the folder case above
         } catch (err: any) {
