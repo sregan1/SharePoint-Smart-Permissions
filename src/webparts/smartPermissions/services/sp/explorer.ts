@@ -6,6 +6,48 @@ import {
 
 // ── Real-time audit (Permissions Explorer) ──────────────────────────────────
 
+export interface LibrarySearchHit {
+  name: string;
+  serverRelativeUrl: string;
+  isFolder: boolean;
+}
+
+// Finds files and folders whose name contains `term`, anywhere in one library. Uses a CAML
+// query through RenderListDataAsStream (live, security-trimmed, not dependent on the search
+// index). On libraries over the list-view threshold SharePoint refuses a name filter, which
+// surfaces as an error the caller reports.
+export async function searchLibrary(client: SpApiClient,
+    siteUrl: string,
+    libraryUrl: string,
+    term: string,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ items: LibrarySearchHit[]; capped: boolean }> {
+    const xml = (v: string): string =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+    const viewXml =
+      '<View Scope="RecursiveAll"><Query><Where><Contains>' +
+      `<FieldRef Name="FileLeafRef"/><Value Type="Text">${xml(term)}</Value>` +
+      '</Contains></Where></Query>' +
+      '<ViewFields><FieldRef Name="FileLeafRef"/><FieldRef Name="FileRef"/><FieldRef Name="FSObjType"/></ViewFields>' +
+      `<RowLimit>${limit + 1}</RowLimit></View>`;
+    const data = await client.postJson(
+      `${listApi(siteUrl, libraryUrl)}/RenderListDataAsStream`,
+      { parameters: { RenderOptions: 2, ViewXml: viewXml } },
+      0,
+      signal,
+    );
+    const rows: any[] = Array.isArray(data?.Row) ? data.Row : [];
+    const items = rows
+      .filter((r) => typeof r?.FileRef === 'string' && r.FileRef)
+      .map((r): LibrarySearchHit => ({
+        name: String(r.FileLeafRef ?? r.FileRef.substring(r.FileRef.lastIndexOf('/') + 1)),
+        serverRelativeUrl: String(r.FileRef),
+        isFolder: String(r.FSObjType) === '1',
+      }));
+    return { items: items.slice(0, limit), capped: items.length > limit };
+  }
+
 export async function getFolderContents(client: SpApiClient, 
     siteUrl: string,
     folderUrl: string,

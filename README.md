@@ -28,6 +28,8 @@ Interactively browse a document library tree and inspect live permissions on any
 | **Automatic external user detection** | Background scan flags items where external (#EXT#) accounts have explicit access — no clicking required |
 | **Three folder indicators** | Circle arrow = unique permissions below; triangle arrow = external access below; both together = both |
 | **External user email decoding** | Decoded email shown beneath the display name in the permissions panel |
+| **Find by name** | Search the selected library for a file or folder; choosing a result expands the tree to it |
+| **Shareable links** | *Copy link* produces a page address that reopens the Explorer on that item |
 | **Tree filters** | Toggle to show only unique-permission items or only items with external user access |
 | **Tenant-wide access warnings** | "Everyone" and "Everyone except external users" claims are highlighted in red as tenant-wide access instead of appearing as an ordinary group row |
 
@@ -46,9 +48,13 @@ Scan a site's lists, libraries, folders, and files and export a color-coded Exce
 | **Libraries to scan** | Pick specific lists/libraries to include instead of scanning every one on the site |
 | **Subsite scanning** | Optionally recurse into every subsite below the selected site |
 | **In-browser results table** | Browse results directly: sortable, paginated, with expandable per-object permission details |
-| **Risk summary** | One-click filter buttons with counts for Everyone access, External users, Full Control non-owners, and Unconfirmed items |
+| **Risk summary** | One-click filter buttons with counts for Everyone access, External users, Full Control non-owners, Anyone links, Edit links, and Unconfirmed items |
 | **Open and copy links** | Each result row has an *Open in SharePoint* link and a *Copy path* button |
 | **Report history** | View, export, or delete saved reports (history is kept per site), or clear it all, with confirmation |
+| **New / changed since last scan** | After a scan, objects that are new or changed since the previous saved scan of the same site are badged and filterable |
+| **Results by user or group** | Pivot the filtered results to see how many objects each person or group can reach |
+| **Saved views** | Name and re-apply filter combinations (kept in your browser) |
+| **Comparison export** | Download the differences between two saved reports as an Excel sheet |
 | **Report compare** | Diff two saved reports to see permissions added, removed, or changed between scans |
 | **Folder depth limit** | Cap recursion at 1–10 levels to control scan time on large sites |
 | **Group member expansion** | Expand all group types into individual user rows in the export |
@@ -98,6 +104,7 @@ Site administrators can tailor the web part in the SharePoint property pane.
 |---|---|
 | **Default view on open** | Start on Home, Permissions Report, Permissions Explorer, or User Access |
 | **Hide tools** | Remove the Permissions Report, Permissions Explorer, or User Access card from the home screen |
+| **Scan defaults** | Set the starting value of the hidden-library, Limited Access, and sharing-link settings; viewers can still override them |
 | **Default site URL and lock** | Point the web part at a specific site and optionally hide the Change URL control. This is a convenience, not a security control: viewers can only ever see what their own account is permitted to see. |
 
 ---

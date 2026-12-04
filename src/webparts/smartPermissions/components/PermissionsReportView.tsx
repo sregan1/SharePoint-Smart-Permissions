@@ -44,6 +44,8 @@ import { ReportOptions, ReportScope, PermissionEntry, ObjectType, ScanProgress, 
 import { requestNotificationPermission, showNotification } from '../utils/notifications';
 import { SiteOwnersLinks } from './shared/SiteOwnersLinks';
 import { PermTable } from './shared/PermTable';
+import { PrincipalSummary } from './shared/PrincipalSummary';
+import { SavedViews } from './shared/SavedViews';
 import { SortableHeader } from './shared/SortableHeader';
 import { useConfirmDialog } from './shared/ConfirmDialog';
 import { objectTypeLabel } from './shared/objectTypeLabel';
@@ -205,6 +207,15 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
 
   // ── Filter state ──
   const [filterText, setFilterText] = React.useState('');
+  // For a live scan: what is new or changed since the previous saved scan of the same site and
+  // settings, keyed like the report rows. Null for a saved report or when there is no baseline.
+  const [sinceInfo, setSinceInfo] = React.useState<{
+    timestamp: string;
+    changes: Map<string, 'new' | 'changed'>;
+  } | null>(null);
+  const [filterChangedOnly, setFilterChangedOnly] = React.useState(false);
+  // The same filtered results, listed by object (default) or pivoted by user/group.
+  const [resultsView, setResultsView] = React.useState<'objects' | 'principals'>('objects');
   const [filterExternalOnly, setFilterExternalOnly] = React.useState(false);
   const [filterUniqueOnly, setFilterUniqueOnly] = React.useState(false);
   const [filterRisk, setFilterRisk] = React.useState<Set<RiskKind>>(new Set());
@@ -233,6 +244,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     const lc = debouncedFilterText.toLowerCase();
     return entries.filter((e) => {
       if (filterUniqueOnly && !e.hasUniquePermissions) return false;
+      if (filterChangedOnly && !sinceInfo?.changes.has(`${e.objectType}|${e.siteUrl}|${e.serverRelativeUrl}`)) return false;
       if (filterExternalOnly && !e.uniquePermissions.some(isExternalPrincipal)) return false;
       if (filterRisk.size > 0 && !Array.from(filterRisk).some((k) => entryHasRisk(e, k))) return false;
       // An entry with no principals at all (permissions unreadable, or genuinely empty) has
@@ -246,17 +258,19 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
       if (e.uniquePermissions.some((u) => u.displayName.toLowerCase().includes(lc))) return true;
       return false;
     });
-  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   // Counts for the risk summary, over the whole result (not the filtered view) so the
   // chips stay stable while the user drills in.
   const riskCounts = React.useMemo(() => {
-    const c = { broad: 0, external: 0, fullControl: 0, incomplete: 0 };
+    const c = { broad: 0, external: 0, fullControl: 0, incomplete: 0, anyoneLink: 0, editLink: 0 };
     for (const e of entries ?? []) {
       if (entryHasRisk(e, 'broad')) c.broad++;
       if (e.uniquePermissions.some(isExternalPrincipal)) c.external++;
       if (entryHasRisk(e, 'fullControl')) c.fullControl++;
       if (e.scanIncomplete) c.incomplete++;
+      if (entryHasRisk(e, 'anyoneLink')) c.anyoneLink++;
+      if (entryHasRisk(e, 'editLink')) c.editLink++;
     }
     return c;
   }, [entries]);
@@ -272,7 +286,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   React.useEffect(() => {
     setResultsVisible(RESULTS_PAGE_SIZE);
     setExpandedKeys(new Set());
-  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   const sortedResults = React.useMemo(() => {
     if (!filteredEntries) return [];
@@ -348,6 +362,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   const [showHistory, setShowHistory] = React.useState(false);
   const [historyItems, setHistoryItems] = React.useState<StoredReport[]>([]);
   const [exportingHistoryId, setExportingHistoryId] = React.useState<string | null>(null);
+  const [exportingComparison, setExportingComparison] = React.useState(false);
   const [historySortCol, setHistorySortCol] = React.useState<'timestamp' | 'siteUrl' | 'scope' | 'total' | 'unique'>('timestamp');
   const [historySortAsc, setHistorySortAsc] = React.useState(false);
 
@@ -497,6 +512,8 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     setFilterUniqueOnly(false);
     setFilterRisk(new Set());
     setViewingSaved(null);
+    setSinceInfo(null);
+    setFilterChangedOnly(false);
     setLiveCount(0);
     setThrottleEvents(0);
     setTruncatedCollections(0);
@@ -595,6 +612,31 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
         },
         entries: scannedEntries,
       };
+      // Compare with the most recent saved scan of the same site and settings. Read from the
+      // history as it is now, i.e. before this scan is added to it.
+      const sameLibs = (a?: string[]): string => (a ?? []).slice().sort().join('|');
+      const opts = storedReport.options;
+      const previous = historyItems.find((r) =>
+        r.siteUrl === storedReport.siteUrl &&
+        r.options.scope === opts.scope &&
+        !!r.options.allSites === !!opts.allSites &&
+        !!r.options.includeSubsites === !!opts.includeSubsites &&
+        !!r.options.includeHidden === !!opts.includeHidden &&
+        (opts.scope !== ReportScope.Folder || r.options.folderDepth === opts.folderDepth) &&
+        sameLibs(r.options.libraryUrls) === sameLibs(opts.libraryUrls));
+      if (previous) {
+        const diff = diffReports(previous, storedReport);
+        const keyOf = (o: { objectType: string; siteUrl: string; serverRelativeUrl: string }): string =>
+          `${o.objectType}|${o.siteUrl}|${o.serverRelativeUrl}`;
+        const changes = new Map<string, 'new' | 'changed'>();
+        diff.addedObjects.forEach((e) => changes.set(keyOf(e), 'new'));
+        diff.inheritanceChanged.forEach(({ entry }) => changes.set(keyOf(entry), 'changed'));
+        diff.permissionChanges.forEach((o) => changes.set(keyOf(o), 'changed'));
+        setSinceInfo({ timestamp: previous.timestamp, changes });
+      } else {
+        setSinceInfo(null);
+      }
+
       historyService.current.add(storedReport)
         .then(() => historyService.current.getAll())
         .then(setHistoryItems)
@@ -699,6 +741,8 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   // re-scanning. Flags that only describe a live run (denied counts, throttling) don't apply.
   const handleHistoryView = (item: StoredReport): void => {
     setViewingSaved(item);
+    setSinceInfo(null);
+    setFilterChangedOnly(false);
     setEntries(item.entries);
     // Key from the saved scan's own options (same shape as optionsKey), so the
     // "options changed" banner shows when the form differs from what was scanned.
@@ -743,6 +787,18 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
       setError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
     } finally {
       setExportingHistoryId(null);
+    }
+  };
+
+  const handleExportComparison = async (): Promise<void> => {
+    if (!compareResult) return;
+    setExportingComparison(true);
+    try {
+      await excel.exportComparison(compareResult.older, compareResult.newer, compareResult.diff);
+    } catch (err: any) {
+      setError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
+    } finally {
+      setExportingComparison(false);
     }
   };
 
@@ -815,6 +871,15 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
               {strings.ComparingLabel} {formatDateTime(compareResult.older.timestamp)} →{' '}
               {formatDateTime(compareResult.newer.timestamp)}
             </Body1>
+            <Button
+              appearance="secondary"
+              icon={<DocumentArrowDown24Regular />}
+              style={{ marginLeft: 'auto' }}
+              disabled={exportingComparison || compareResult.diff.isEmpty}
+              onClick={() => { handleExportComparison().catch(() => { /* reported via setError */ }); }}
+            >
+              {strings.ExportComparisonButton}
+            </Button>
           </div>
 
           {compareMismatch && (
@@ -1439,7 +1504,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
               </MessageBar>
             )}
 
-            {(riskCounts.broad > 0 || riskCounts.external > 0 || riskCounts.fullControl > 0 || riskCounts.incomplete > 0) && (
+            {(riskCounts.broad > 0 || riskCounts.external > 0 || riskCounts.fullControl > 0 || riskCounts.incomplete > 0 || riskCounts.anyoneLink > 0 || riskCounts.editLink > 0) && (
               <div role="group" aria-label={strings.RiskSummaryTitle}>
                 <Text weight="semibold">{strings.RiskSummaryTitle}</Text>
                 <div className={styles.row} style={{ marginTop: tokens.spacingVerticalXS }}>
@@ -1447,6 +1512,8 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                     { key: 'broad', count: riskCounts.broad, label: strings.RiskBroadAccess, active: filterRisk.has('broad'), toggle: () => toggleRisk('broad') },
                     { key: 'external', count: riskCounts.external, label: strings.RiskExternalUsers, active: filterRisk.has('external'), toggle: () => toggleRisk('external') },
                     { key: 'fullControl', count: riskCounts.fullControl, label: strings.RiskFullControl, active: filterRisk.has('fullControl'), toggle: () => toggleRisk('fullControl') },
+                    { key: 'anyoneLink', count: riskCounts.anyoneLink, label: strings.RiskAnyoneLinks, active: filterRisk.has('anyoneLink'), toggle: () => toggleRisk('anyoneLink') },
+                    { key: 'editLink', count: riskCounts.editLink, label: strings.RiskEditLinks, active: filterRisk.has('editLink'), toggle: () => toggleRisk('editLink') },
                     { key: 'incomplete', count: riskCounts.incomplete, label: strings.RiskIncomplete, active: filterRisk.has('incomplete'), toggle: () => toggleRisk('incomplete') },
                   ]).filter((c) => c.count > 0).map((c) => (
                     <Button
@@ -1494,18 +1561,79 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                 checked={excludeSharingLinks}
                 onChange={(_, d) => setExcludeSharingLinks(!!d.checked)}
               />
-              {(filterText || filterExternalOnly || filterUniqueOnly || filterRisk.size > 0 || excludeLimitedAccess || excludeSharingLinks) && (
+              {sinceInfo && sinceInfo.changes.size > 0 && (
+                <Checkbox
+                  label={formatString(strings.ChangedSinceLabel, formatDateTime(sinceInfo.timestamp))}
+                  checked={filterChangedOnly}
+                  onChange={(_, d) => setFilterChangedOnly(!!d.checked)}
+                />
+              )}
+              {(filterText || filterExternalOnly || filterUniqueOnly || filterChangedOnly || filterRisk.size > 0 || excludeLimitedAccess || excludeSharingLinks) && (
                 <Body1 role="status" aria-live="polite" style={{ color: tokens.colorNeutralForeground3, marginLeft: 'auto' }}>
                   {formatString(strings.ShowingOfCount, filteredEntries?.length ?? 0, entries.length)}
                 </Body1>
               )}
             </div>
 
+            {entries.length > 0 && (
+              <SavedViews
+                storageKey={`sp-smart-perms-savedViews|${sp.currentUserKey}`}
+                current={{
+                  filterText,
+                  uniqueOnly: filterUniqueOnly,
+                  externalOnly: filterExternalOnly,
+                  excludeLimited: excludeLimitedAccess,
+                  excludeSharing: excludeSharingLinks,
+                  risk: Array.from(filterRisk),
+                  resultsView,
+                }}
+                onApply={(v) => {
+                  setFilterText(v.filterText);
+                  setFilterUniqueOnly(v.uniqueOnly);
+                  setFilterExternalOnly(v.externalOnly);
+                  setExcludeLimitedAccess(v.excludeLimited);
+                  setExcludeSharingLinks(v.excludeSharing);
+                  setFilterRisk(new Set(v.risk as RiskKind[]));
+                  setResultsView(v.resultsView);
+                }}
+              />
+            )}
+
+            {entries.length > 0 && (
+              <div role="group" aria-label={strings.ResultsViewLabel} className={styles.row}>
+                <Button
+                  size="small"
+                  appearance={resultsView === 'objects' ? 'primary' : 'outline'}
+                  aria-pressed={resultsView === 'objects'}
+                  onClick={() => setResultsView('objects')}
+                >
+                  {strings.ViewByObject}
+                </Button>
+                <Button
+                  size="small"
+                  appearance={resultsView === 'principals' ? 'primary' : 'outline'}
+                  aria-pressed={resultsView === 'principals'}
+                  onClick={() => setResultsView('principals')}
+                >
+                  {strings.ViewByPrincipal}
+                </Button>
+              </div>
+            )}
+
             {/* ── Results table ── */}
             {entries.length > 0 && sortedResults.length === 0 && (
               <Body1 style={{ color: tokens.colorNeutralForeground3 }}>{strings.NoResultsMatchFilters}</Body1>
             )}
-            {sortedResults.length > 0 && (
+            {resultsView === 'principals' && sortedResults.length > 0 && (
+              <PrincipalSummary
+                entries={sortedResults}
+                excludeLimitedAccess={excludeLimitedAccess}
+                filterExternalOnly={filterExternalOnly}
+                excludeSharingLinks={excludeSharingLinks}
+                onSelect={(name) => { setFilterText(name); setResultsView('objects'); }}
+              />
+            )}
+            {resultsView === 'objects' && sortedResults.length > 0 && (
               <>
                 <div style={{ overflowX: 'auto' }}>
                   <table className={styles.historyTable} aria-label={strings.ScanResultsLabel}>
@@ -1565,6 +1693,16 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                             </td>
                             <td className={styles.historyTd} style={{ paddingLeft: `${8 + entry.depth * 12}px` }}>
                               {entry.name}
+                              {sinceInfo?.changes.get(key) && (
+                                <Badge
+                                  appearance="filled"
+                                  color={sinceInfo.changes.get(key) === 'new' ? 'success' : 'informative'}
+                                  size="small"
+                                  style={{ marginLeft: '6px' }}
+                                >
+                                  {sinceInfo.changes.get(key) === 'new' ? strings.BadgeNew : strings.BadgeChanged}
+                                </Badge>
+                              )}
                               {entry.noCrawl && (
                                 <Badge appearance="outline" size="small" style={{ marginLeft: '6px' }}>
                                   {strings.HiddenFromSearchBadge}

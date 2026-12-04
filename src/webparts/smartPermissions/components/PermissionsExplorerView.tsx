@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
   Button,
   Field,
+  Input,
   Badge,
   Text,
   Title3,
@@ -27,6 +28,8 @@ import {
   Link16Regular,
   PersonWarning16Regular,
   Filter16Regular,
+  Search16Regular,
+  Copy16Regular,
 } from '@fluentui/react-icons';
 
 import * as strings from 'SmartPermissionsWebPartStrings';
@@ -392,9 +395,13 @@ export interface PermissionsExplorerViewProps {
   excludeSharingLinks: boolean;
   onBack: () => void;
   onNavigateToUserAccess?: (loginName: string) => void;
+  /** Server-relative URL of an item to reveal and select once the library has loaded (shared link). */
+  deepLinkItem?: string;
 }
 
-export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = ({ sp, siteUrl, includeHidden, excludeLimitedAccess, excludeSharingLinks, onBack, onNavigateToUserAccess }) => {
+const SEARCH_LIMIT = 50;
+
+export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = ({ sp, siteUrl, includeHidden, excludeLimitedAccess, excludeSharingLinks, onBack, onNavigateToUserAccess, deepLinkItem }) => {
   const styles = useStyles();
 
   // ── Connection ──
@@ -449,6 +456,18 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
   const [parentPermsName, setParentPermsName] = React.useState('');
   const [parentPermsError, setParentPermsError] = React.useState('');
 
+  // ── Search + shared link ──
+  const [searchTerm, setSearchTerm] = React.useState('');
+  const [searching, setSearching] = React.useState(false);
+  const [searchError, setSearchError] = React.useState('');
+  const [searchResults, setSearchResults] = React.useState<{ name: string; serverRelativeUrl: string; isFolder: boolean }[] | null>(null);
+  const [searchCapped, setSearchCapped] = React.useState(false);
+  const [linkCopied, setLinkCopied] = React.useState(false);
+  // The shared-link item is revealed once, after the first library load.
+  const deepLinkRef = React.useRef<string | undefined>(deepLinkItem);
+  // The current tree roots, readable from async code that runs before the next render.
+  const rootNodesRef = React.useRef<FolderFileNode[]>([]);
+
   const abortRef = React.useRef<AbortController | null>(null);
   // Aborts the previous library's background prefetch and external-user scan when the
   // user switches libraries — the generation guard only discarded their results, while
@@ -502,12 +521,26 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       if (libs.length > 0) {
         // Last library picked on this site, else the default Shared Documents library, else the first.
         const remembered = readLastLibrary(siteUrl);
+        const linkedItem = deepLinkRef.current;
+        // The library that contains a shared link's item (the deepest root that is a prefix).
+        const linkedLibrary = linkedItem
+          ? libs
+              .filter((l) => linkedItem.toLowerCase().indexOf(l.serverRelativeUrl.replace(/\/+$/, '').toLowerCase() + '/') === 0)
+              .sort((a, b) => b.serverRelativeUrl.length - a.serverRelativeUrl.length)[0]
+          : undefined;
         const initial =
+          linkedLibrary ??
           libs.find((l) => l.serverRelativeUrl === remembered) ??
           libs.find((l) => /\/Shared(%20| )Documents$/i.test(l.serverRelativeUrl)) ??
           libs[0];
         setSelectedLibrary(initial.serverRelativeUrl);
-        loadLibrary(initial).catch((e) => console.error('[SmartPermissions] loadLibrary failed:', e));
+        loadLibrary(initial)
+          .then(() => {
+            if (!linkedLibrary || !linkedItem) return undefined;
+            deepLinkRef.current = undefined;
+            return revealPath(linkedItem, initial.serverRelativeUrl);
+          })
+          .catch((e) => console.error('[SmartPermissions] loadLibrary failed:', e));
       }
     } catch (err: any) {
       setConnectError(formatString(strings.ConnectionFailedError, err?.message ?? String(err)));
@@ -526,6 +559,9 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
     const isStale = (): boolean => loadGenerationRef.current !== myGeneration;
 
     setRootNodes([]);
+    rootNodesRef.current = [];
+    setSearchResults(null);
+    setSearchError('');
     setTreeStatus('');
     setSelectedNode(null);
     setNodePerms([]);
@@ -549,6 +585,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       );
       if (isStale()) return; // user switched libraries again while this fetch was in flight
       setRootNodes(nodes);
+      rootNodesRef.current = nodes;
       setFocusedUrl(nodes[0]?.serverRelativeUrl ?? '');
       if (nodes.length === 0) setTreeStatus(strings.LibraryEmptyStatus);
 
@@ -752,6 +789,73 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       if (next.has(node.serverRelativeUrl)) { next.delete(node.serverRelativeUrl); } else { next.add(node.serverRelativeUrl); }
       return next;
     });
+  };
+
+  // Expands the tree down to `itemUrl` (loading each folder on the way), then selects it. Used
+  // by search results and shared links; filters are cleared so the target can't be hidden.
+  const revealPath = async (itemUrl: string, libraryUrl: string): Promise<void> => {
+    const lib = libraryUrl.replace(/\/+$/, '');
+    if (itemUrl.toLowerCase().indexOf(lib.toLowerCase() + '/') !== 0) return;
+    const generation = loadGenerationRef.current;
+    const segments = itemUrl.substring(lib.length + 1).split('/').filter(Boolean);
+    setShowUniqueOnly(false);
+    setFilterExternalOnly(false);
+
+    let level = rootNodesRef.current;
+    let currentUrl = lib;
+    let target: FolderFileNode | undefined;
+    const toExpand: string[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      currentUrl = `${currentUrl}/${segments[i]}`;
+      const node = level.find((n) => n.serverRelativeUrl.toLowerCase() === currentUrl.toLowerCase());
+      if (!node) return; // renamed, moved or deleted since the link was made
+      if (i === segments.length - 1) { target = node; break; }
+      if (node.children.length === 0 && node.hasChildren) await loadChildren(node);
+      if (loadGenerationRef.current !== generation) return; // the user switched libraries meanwhile
+      toExpand.push(node.serverRelativeUrl);
+      level = node.children;
+    }
+    if (!target) return;
+    const found = target;
+    setExpandedUrls((prev) => {
+      const next = new Set(Array.from(prev));
+      toExpand.forEach((u) => next.add(u));
+      return next;
+    });
+    setFocusedUrl(found.serverRelativeUrl);
+    handleSelectNode(found).catch((e) => console.error('[SmartPermissions] reveal select failed:', e));
+    window.requestAnimationFrame(() => nodeRefs.current.get(found.serverRelativeUrl)?.scrollIntoView?.({ block: 'nearest' }));
+  };
+
+  const runSearch = async (): Promise<void> => {
+    const term = searchTerm.trim();
+    if (!term || !selectedLibrary) return;
+    setSearching(true);
+    setSearchError('');
+    setSearchResults(null);
+    try {
+      const result = await sp.searchLibrary(siteUrl.trim(), selectedLibrary, term, SEARCH_LIMIT, abortRef.current?.signal);
+      setSearchResults(result.items);
+      setSearchCapped(result.capped);
+    } catch {
+      setSearchError(strings.SearchError);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleCopyLink = (node: FolderFileNode): void => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('spsp_site', siteUrl.trim());
+      url.searchParams.set('spsp_item', node.serverRelativeUrl);
+      navigator.clipboard.writeText(url.toString())
+        .then(() => {
+          setLinkCopied(true);
+          window.setTimeout(() => setLinkCopied(false), 1500);
+        })
+        .catch(() => { /* clipboard blocked */ });
+    } catch { /* clipboard or URL unavailable */ }
   };
 
   const handleRowClick = (node: FolderFileNode): void => {
@@ -1118,6 +1222,68 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
             </Field>
           </div>
 
+          {/* Find a file or folder by name in the selected library */}
+          <div style={{ marginBottom: tokens.spacingVerticalM }}>
+            <div style={{ display: 'flex', gap: tokens.spacingHorizontalS, flexWrap: 'wrap', alignItems: 'center' }}>
+              <Input
+                value={searchTerm}
+                onChange={(_, d) => setSearchTerm(d.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { runSearch().catch(() => { /* reported in the UI */ }); } }}
+                placeholder={strings.SearchLibraryPlaceholder}
+                aria-label={strings.SearchLibraryPlaceholder}
+                contentBefore={<Search16Regular aria-hidden="true" />}
+                style={{ minWidth: '200px', flexGrow: 1, maxWidth: '400px' }}
+              />
+              <Button
+                appearance="secondary"
+                disabled={searching || !searchTerm.trim() || !selectedLibrary}
+                onClick={() => { runSearch().catch(() => { /* reported in the UI */ }); }}
+              >
+                {strings.SearchButton}
+              </Button>
+              {searching && <Spinner size="tiny" aria-label={strings.LoadingLabel} />}
+            </div>
+            {searchError && (
+              <MessageBar intent="warning" style={{ marginTop: tokens.spacingVerticalS }}>
+                <MessageBarBody>{searchError}</MessageBarBody>
+              </MessageBar>
+            )}
+            {searchResults && searchResults.length === 0 && (
+              <Body1 role="status" style={{ display: 'block', marginTop: tokens.spacingVerticalS, color: tokens.colorNeutralForeground3 }}>
+                {strings.SearchNoResults}
+              </Body1>
+            )}
+            {searchResults && searchResults.length > 0 && (
+              <div
+                role="list"
+                aria-label={strings.SearchResultsLabel}
+                style={{ marginTop: tokens.spacingVerticalS, maxHeight: '200px', overflowY: 'auto' }}
+              >
+                {searchResults.map((r) => (
+                  <div key={r.serverRelativeUrl} role="listitem" style={{ display: 'flex', alignItems: 'center', gap: tokens.spacingHorizontalS }}>
+                    <Button
+                      appearance="transparent"
+                      size="small"
+                      icon={r.isFolder ? <Folder24Regular style={{ fontSize: '16px' }} /> : <Document24Regular style={{ fontSize: '16px' }} />}
+                      title={r.serverRelativeUrl}
+                      onClick={() => { revealPath(r.serverRelativeUrl, selectedLibrary).catch((e) => console.error('[SmartPermissions] reveal failed:', e)); }}
+                    >
+                      {r.name}
+                    </Button>
+                    <Text size={100} style={{ color: tokens.colorNeutralForeground3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {r.serverRelativeUrl.substring(0, r.serverRelativeUrl.lastIndexOf('/')) || '/'}
+                    </Text>
+                  </div>
+                ))}
+                {searchCapped && (
+                  <Text role="status" size={100} style={{ display: 'block', color: tokens.colorNeutralForeground3 }}>
+                    {formatString(strings.SearchResultsCapped, SEARCH_LIMIT)}
+                  </Text>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Toggles + icon legend */}
           <div style={{ marginBottom: tokens.spacingVerticalM, display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalXS }}>
             <div style={{ display: 'flex', gap: tokens.spacingHorizontalS, flexWrap: 'wrap' }}>
@@ -1239,6 +1405,16 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
                     ) : !nodeLoading && !nodeError ? (
                       <Badge appearance="filled" color="informative">{strings.InheritedBadge}</Badge>
                     ) : null}
+                    {!selectedNode.isLibraryRoot && (
+                      <Button
+                        appearance="subtle"
+                        size="small"
+                        icon={<Copy16Regular />}
+                        onClick={() => handleCopyLink(selectedNode)}
+                      >
+                        {linkCopied ? strings.LinkCopied : strings.CopyLinkButton}
+                      </Button>
+                    )}
                   </div>
 
                   {/* Options — always at top */}

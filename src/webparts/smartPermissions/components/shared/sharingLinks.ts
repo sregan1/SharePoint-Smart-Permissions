@@ -17,3 +17,26 @@ export function isSharingLinkPrincipal(u: UserPermissionInfo): boolean {
   const sourceMatch = (u.sourceGroup ?? '').toLowerCase().indexOf('sharinglinks.') !== -1;
   return loginMatch || sourceMatch;
 }
+
+// The link's type is the last dot-separated part of the group name:
+// "SharingLinks.<guid>.AnonymousEdit" (Anyone, can edit), ".AnonymousView", ".OrganizationView",
+// ".OrganizationEdit", ".Flexible" (specific people) and so on. Expiry dates are not part of
+// the name, so they can't be shown without extra per-item lookups.
+function sharingLinkType(u: UserPermissionInfo): string {
+  for (const source of [u.loginName, u.sourceGroup ?? '']) {
+    const m = /sharinglinks\.[0-9a-f-]+\.([a-z]+)/i.exec(source);
+    if (m) return m[1].toLowerCase();
+  }
+  return '';
+}
+
+/** An "Anyone with the link" link: reachable without signing in. */
+export function isAnyoneLink(u: UserPermissionInfo): boolean {
+  return sharingLinkType(u).indexOf('anonymous') === 0;
+}
+
+/** A link of any scope that lets the recipient edit. */
+export function isEditLink(u: UserPermissionInfo): boolean {
+  const type = sharingLinkType(u);
+  return type.length > 4 && type.lastIndexOf('edit') === type.length - 4;
+}

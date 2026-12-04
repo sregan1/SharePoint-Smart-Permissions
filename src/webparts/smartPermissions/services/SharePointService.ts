@@ -120,6 +120,16 @@ export class SharePointService {
     return explorer.getItemPermissions(this.client, siteUrl, node, signal);
   }
 
+  searchLibrary(
+    siteUrl: string,
+    libraryUrl: string,
+    term: string,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<{ items: explorer.LibrarySearchHit[]; capped: boolean }> {
+    return explorer.searchLibrary(this.client, siteUrl, libraryUrl, term, limit, signal);
+  }
+
   scanNodeForExternalUsers(
     siteUrl: string,
     node: FolderFileNode,

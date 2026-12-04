@@ -16,6 +16,7 @@ export interface PrincipalChange {
 
 export interface ObjectDiff {
   objectType: string;
+  siteUrl: string;
   name: string;
   serverRelativeUrl: string;
   added: PrincipalChange[];
@@ -105,6 +106,7 @@ export function diffReports(older: StoredReport, newer: StoredReport): ReportDif
     if (added.length || removed.length || changed.length) {
       permissionChanges.push({
         objectType: newEntry.objectType,
+        siteUrl: newEntry.siteUrl,
         name: newEntry.name,
         serverRelativeUrl: newEntry.serverRelativeUrl,
         added,

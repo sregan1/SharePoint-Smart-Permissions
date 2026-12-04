@@ -1,7 +1,7 @@
 import { PermissionEntry, UserPermissionInfo } from '../../models/models';
-import { isSharingLinkPrincipal } from './sharingLinks';
+import { isSharingLinkPrincipal, isAnyoneLink, isEditLink } from './sharingLinks';
 
-export type RiskKind = 'broad' | 'external' | 'fullControl' | 'incomplete';
+export type RiskKind = 'broad' | 'external' | 'fullControl' | 'incomplete' | 'anyoneLink' | 'editLink';
 
 // RoleTypeKind.Administrator — the "Full Control" permission level.
 const ROLE_TYPE_ADMINISTRATOR = 5;
@@ -29,6 +29,8 @@ export function hasNonOwnerFullControl(u: UserPermissionInfo): boolean {
 export function entryHasRisk(e: PermissionEntry, kind: RiskKind): boolean {
   if (kind === 'incomplete') return !!e.scanIncomplete;
   if (kind === 'external') return e.uniquePermissions.some(isExternalPrincipal);
+  if (kind === 'anyoneLink') return e.uniquePermissions.some(isAnyoneLink);
+  if (kind === 'editLink') return e.uniquePermissions.some(isEditLink);
   return e.uniquePermissions.some(kind === 'broad' ? isBroadPrincipal : hasNonOwnerFullControl);
 }
 

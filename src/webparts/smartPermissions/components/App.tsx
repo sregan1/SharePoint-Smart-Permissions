@@ -58,11 +58,12 @@ function readIntSetting(key: string, min: number, max: number, fallback: number)
 
 // Storage can be unavailable (private browsing, blocked site data, sandboxed iframes such as
 // Teams): reads then fall back to the default and writes are skipped, never thrown.
-function readBoolSetting(key: string): boolean {
+function readBoolSetting(key: string, fallback = false): boolean {
   try {
-    return localStorage.getItem(key) === 'true';
+    const stored = localStorage.getItem(key);
+    return stored === null ? fallback : stored === 'true';
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -166,6 +167,13 @@ export interface AppProps {
   defaultSiteUrl?: string;
   /** Hides Change URL so viewers can't redirect the part to another site. */
   lockSiteUrl?: boolean;
+  /**
+   * Page-author defaults for the three scan settings. They apply until a viewer changes the
+   * setting in Settings, after which that viewer's own choice (kept in the browser) wins.
+   */
+  defaultIncludeHidden?: boolean;
+  defaultExcludeLimitedAccess?: boolean;
+  defaultExcludeSharingLinks?: boolean;
 }
 
 class ErrorBoundary extends React.Component<
@@ -223,7 +231,7 @@ try {
   throw e;
 }
 
-export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brandColors, isInverted, hiddenViews, defaultSiteUrl, lockSiteUrl }) => {
+export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brandColors, isInverted, hiddenViews, defaultSiteUrl, lockSiteUrl, defaultIncludeHidden, defaultExcludeLimitedAccess, defaultExcludeSharingLinks }) => {
   // Depend on the whole brandColors object, not just .primary — buildTheme reads
   // all six palette fields (dark/darkAlt/darker/light/lighter too), so a theme
   // change that alters those while primary stays constant previously left
@@ -234,7 +242,17 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const onBrand = React.useMemo(() => readableTextOn(brandColors.primary), [brandColors.primary]);
 
-  const [view, setView] = React.useState<AppView>(defaultView ?? 'home');
+  // A shared link (?spsp_site=…&spsp_item=…) opens the Explorer on that item. Read once at mount.
+  const deepLink = React.useMemo((): { item: string; site: string } | null => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const item = q.get('spsp_item');
+      return item ? { item, site: q.get('spsp_site') ?? '' } : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  const [view, setView] = React.useState<AppView>(deepLink ? 'explorer' : (defaultView ?? 'home'));
 
   // Switching screens replaces the content under the keyboard focus; without moving
   // focus, screen-reader and keyboard users are left on a control that no longer exists.
@@ -256,7 +274,10 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
 
   // Always start from the current site — avoids stale cross-site URL from a previous session
   const defaultUrl = (defaultSiteUrl && normalizeSiteUrl(defaultSiteUrl)) || context.pageContext.web.absoluteUrl;
-  const [siteUrl, setSiteUrl] = React.useState(() => defaultUrl);
+  // A locked part ignores the link's site: the lock exists to keep viewers on the configured one.
+  const [siteUrl, setSiteUrl] = React.useState(
+    () => (deepLink?.site && !lockSiteUrl && normalizeSiteUrl(deepLink.site)) || defaultUrl,
+  );
   // The property pane can change the configured site while the part is mounted.
   const firstDefaultUrl = React.useRef(true);
   React.useEffect(() => {
@@ -270,7 +291,7 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
 
   // Persist settings to localStorage and keep service in sync
   const [includeHidden, setIncludeHidden] = React.useState(
-    () => readBoolSetting(LS_HIDDEN),
+    () => readBoolSetting(LS_HIDDEN, !!defaultIncludeHidden),
   );
   const [scanConcurrency, setScanConcurrencyRaw] = React.useState(
     () => readIntSetting(LS_CONCURRENCY, CONCURRENCY_MIN, CONCURRENCY_MAX, CONCURRENCY_DEFAULT),
@@ -283,15 +304,17 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
   const setGroupMemberCap = (value: number): void =>
     setGroupMemberCapRaw(clampInt(value, GROUP_CAP_MIN, GROUP_CAP_MAX, GROUP_CAP_DEFAULT));
   const [excludeLimitedAccess, setExcludeLimitedAccess] = React.useState(
-    () => readBoolSetting(LS_LIMITED_ACCESS),
+    () => readBoolSetting(LS_LIMITED_ACCESS, !!defaultExcludeLimitedAccess),
   );
   const [excludeSharingLinks, setExcludeSharingLinks] = React.useState(
-    () => readBoolSetting(LS_SHARING_LINKS),
+    () => readBoolSetting(LS_SHARING_LINKS, !!defaultExcludeSharingLinks),
   );
 
-  React.useEffect(() => { writeSetting(LS_HIDDEN, String(includeHidden)); }, [includeHidden]);
-  React.useEffect(() => { writeSetting(LS_LIMITED_ACCESS, String(excludeLimitedAccess)); }, [excludeLimitedAccess]);
-  React.useEffect(() => { writeSetting(LS_SHARING_LINKS, String(excludeSharingLinks)); }, [excludeSharingLinks]);
+  // Saved when the viewer changes them (not on mount), so a page author's default keeps
+  // applying to viewers who never touched the setting.
+  const changeIncludeHidden = (v: boolean): void => { setIncludeHidden(v); writeSetting(LS_HIDDEN, String(v)); };
+  const changeExcludeLimitedAccess = (v: boolean): void => { setExcludeLimitedAccess(v); writeSetting(LS_LIMITED_ACCESS, String(v)); };
+  const changeExcludeSharingLinks = (v: boolean): void => { setExcludeSharingLinks(v); writeSetting(LS_SHARING_LINKS, String(v)); };
   // Applied during render rather than in an effect: child effects (a tool's auto-connect)
   // run before parent effects, so an effect here would let the first requests use the
   // service defaults instead of the saved settings. The assignment is idempotent.
@@ -518,6 +541,7 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
           excludeSharingLinks={excludeSharingLinks}
           onBack={() => setView('home')}
           onNavigateToUserAccess={handleNavigateToUserAccess}
+          deepLinkItem={deepLink?.item}
         />
       )}
       {view === 'userAccess' && (
@@ -538,11 +562,11 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
       {view === 'settings' && (
         <SettingsView
           includeHidden={includeHidden}
-          onIncludeHiddenChange={setIncludeHidden}
+          onIncludeHiddenChange={changeIncludeHidden}
           excludeLimitedAccess={excludeLimitedAccess}
-          onExcludeLimitedAccessChange={setExcludeLimitedAccess}
+          onExcludeLimitedAccessChange={changeExcludeLimitedAccess}
           excludeSharingLinks={excludeSharingLinks}
-          onExcludeSharingLinksChange={setExcludeSharingLinks}
+          onExcludeSharingLinksChange={changeExcludeSharingLinks}
           scanConcurrency={scanConcurrency}
           onScanConcurrencyChange={setScanConcurrency}
           groupMemberCap={groupMemberCap}

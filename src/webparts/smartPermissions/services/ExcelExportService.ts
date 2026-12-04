@@ -2,7 +2,8 @@
 // user actually exports to .xlsx — load it on demand as a separate webpack
 // chunk. Only types are imported statically (erased at compile time).
 import type * as ExcelJS from 'exceljs';
-import { PermissionEntry, ObjectType, UserPermissionInfo } from '../models/models';
+import { PermissionEntry, ObjectType, UserPermissionInfo, StoredReport } from '../models/models';
+import type { ReportDiff } from '../utils/reportDiff';
 import { roleAccessTier } from './sp/spCore';
 
 let excelModulePromise: Promise<typeof ExcelJS> | undefined;
@@ -184,6 +185,73 @@ export class ExcelExportService {
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  // Differences between two saved reports as one filterable sheet (plus a short summary).
+  async exportComparison(older: StoredReport, newer: StoredReport, diff: ReportDiff): Promise<void> {
+    const Excel = await loadExcelJS();
+    const wb = new Excel.Workbook();
+
+    const summary = wb.addWorksheet('Summary');
+    summary.getCell('A1').value = 'SharePoint Permissions Comparison';
+    summary.getCell('A1').font = { bold: true, size: 16, color: { argb: COLOR.titleFont } };
+    const meta: [string, string | number][] = [
+      ['Older report', new Date(older.timestamp).toLocaleString()],
+      ['Newer report', new Date(newer.timestamp).toLocaleString()],
+      ['Site URL', newer.siteUrl],
+      ['Objects added', diff.addedObjects.length],
+      ['Objects removed', diff.removedObjects.length],
+      ['Inheritance changed', diff.inheritanceChanged.length],
+      ['Objects with permission changes', diff.permissionChanges.length],
+      ['Generated', new Date().toLocaleString()],
+    ];
+    meta.forEach(([label, value], i) => {
+      summary.getCell(i + 3, 1).value = label;
+      summary.getCell(i + 3, 1).font = { bold: true };
+      summary.getCell(i + 3, 2).value = value;
+    });
+    summary.getColumn(1).width = 34;
+    summary.getColumn(2).width = 60;
+
+    const ws = wb.addWorksheet('Changes');
+    const headers = ['Change', 'Type', 'Path', 'Name', 'User / Group', 'Old permission', 'New permission'];
+    const headerRow = ws.getRow(1);
+    headers.forEach((h, i) => {
+      const cell = headerRow.getCell(i + 1);
+      cell.value = h;
+      cell.fill = argbFill(COLOR.headerFill);
+      cell.font = { bold: true, color: { argb: COLOR.headerFont } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    });
+    headerRow.commit();
+    ws.views = [{ state: 'frozen', xSplit: 0, ySplit: 1 }];
+    [22, 10, 55, 35, 35, 28, 28].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+    ws.autoFilter = { from: 'A1', to: 'G1' };
+
+    const add = (cells: (string | number)[]): void => { ws.addRow(cells); };
+    diff.permissionChanges.forEach((o) => {
+      o.added.forEach((p) => add(['Permission added', o.objectType, o.serverRelativeUrl, o.name, p.displayName || p.loginName, '', p.newRoles]));
+      o.removed.forEach((p) => add(['Permission removed', o.objectType, o.serverRelativeUrl, o.name, p.displayName || p.loginName, p.oldRoles, '']));
+      o.changed.forEach((p) => add(['Permission changed', o.objectType, o.serverRelativeUrl, o.name, p.displayName || p.loginName, p.oldRoles, p.newRoles]));
+    });
+    diff.inheritanceChanged.forEach(({ entry, nowUnique }) =>
+      add([nowUnique ? 'Now has unique permissions' : 'Now inherits permissions', entry.objectType, entry.serverRelativeUrl, entryDisplayName(entry), '', '', '']));
+    diff.addedObjects.forEach((e) => add(['Object added', e.objectType, e.serverRelativeUrl, entryDisplayName(e), '', '', permissionSourceLabel(e)]));
+    diff.removedObjects.forEach((e) => add(['Object removed', e.objectType, e.serverRelativeUrl, entryDisplayName(e), '', permissionSourceLabel(e), '']));
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer as ArrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const ts = new Date().toISOString().replace(/[-:T]/g, '').substring(0, 15).replace('.', '');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `SP_Comparison_${scanLabel(newer.siteUrl, newer.options.allSites)}_${ts}.xlsx`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

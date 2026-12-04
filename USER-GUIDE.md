@@ -169,10 +169,22 @@ The results table appears below the filter bar after every scan:
 - A **Hidden from search** badge marks libraries an admin has excluded from search indexing (NoCrawl) — worth a closer look during an audit, since that setting is sometimes used to keep sensitive content out of sight.
 - The filter box and the **Unique permissions only** / **External users only** / **Exclude Limited Access** / **Exclude Sharing Links** checkboxes filter the table and the exports together. The last two are the same global settings described under [Exclude Limited Access Entries](#exclude-limited-access-entries) and [Exclude Sharing Links Entries](#exclude-sharing-links-entries) — the Report screen's filter bar is simply a second, more convenient place to toggle them without leaving the results you're looking at, alongside the Settings page.
 - Large results paginate at 200 rows — click **Load more** for the rest.
-- A **Risk summary** row of buttons above the table shows how many entries fall into each risk category: **Everyone access**, **External users**, **Full Control, non-owners**, and **Unconfirmed** (items the scan could not fully read). Click a button to filter the table to just those entries, and click it again to clear it. You can select several buttons at once to see entries matching any of them, and the export includes exactly what is shown.
+- A **Risk summary** row of buttons above the table shows how many entries fall into each risk category: **Everyone access**, **External users**, **Full Control, non-owners**, **Anyone links**, **Edit links**, and **Unconfirmed** (items the scan could not fully read). *Anyone links* work without signing in; *Edit links* let the recipient edit, whatever their scope. Both are read from the link's type, so link expiry dates are not shown. Click a button to filter the table to just those entries, and click it again to clear it. You can select several buttons at once to see entries matching any of them, and the export includes exactly what is shown.
 - Each row has an **Open in SharePoint** link that opens the item in a new tab and a **Copy path** button that copies its full address.
 - **"Everyone" and "Everyone except external users"** claims are highlighted in red as tenant-wide access, both in the table and in the Excel export, so a broad grant doesn't blend in as an ordinary group row.
 - If a temporary network or throttling error prevents an item from being fully read even after retries, it's flagged with a warning banner instead of being silently shown with its parent's permissions. Re-run the scan to retry those items.
+
+### Viewing Results by User or Group
+
+Above the results table, **By object** (the default) and **By user or group** switch between two views of the same filtered results. *By user or group* lists each person and group once, with how many objects they can reach and their permission levels, most reach first. Click a name to jump back to *By object* filtered to that person or group. Counts include inherited objects, and individual people inside groups appear when **Expand group members** was on for the scan.
+
+### New and Changed Since the Last Scan
+
+When your browser history holds an earlier scan of the same site with the same scope and options, objects that are **New** or **Changed** since that scan carry a badge after a new scan, and a **New or changed since …** checkbox filters the table to them. Objects that could not be fully read in either scan are left out of the comparison rather than reported as changes. The full differences can be downloaded from a saved comparison with **Export comparison** (see Report History and Compare).
+
+### Saved Views
+
+**Saved views** stores the current filter box text, checkboxes, risk buttons, and *By object / By user or group* choice under a name you pick. Choose a saved view from the list to apply it again, or use the delete button to remove the selected one. Views are kept in your browser, separately for each signed-in user, and are not shared.
 
 ### Throttling Protection
 
@@ -218,7 +230,7 @@ To see **what changed between two scans**, tick the checkboxes next to two repor
 - **Inheritance changes** — objects whose inheritance was broken or restored
 - **New / removed objects** — items that appeared in or disappeared from the scan
 
-Run a scan on a schedule (for example, monthly) and compare against the previous one to turn the report into a change log of your site's permissions. A warning appears if the two reports were taken with different sites or scan options, since differences may then reflect settings rather than real changes.
+Click **Export comparison** on the comparison screen to download the differences as a filterable Excel sheet. Run a scan on a schedule (for example, monthly) and compare against the previous one to turn the report into a change log of your site's permissions. A warning appears if the two reports were taken with different sites or scan options, since differences may then reflect settings rather than real changes.
 
 ### Cancelling a Long Scan
 
@@ -283,6 +295,14 @@ Visual indicators in the tree help you navigate to security-relevant items witho
 - **Circle and triangle arrow-down together** — the folder contains items with both unique permissions and external user access below
 
 Hover over any arrow icon to see a tooltip describing what is present below.
+
+### Finding a File or Folder by Name
+
+Type part of a name in **Find a file or folder by name** and press Enter (or **Search**) to list up to 50 matches anywhere in the selected library. Choose a result and the tree expands to it and selects it. The search is live and respects your permissions, but SharePoint may refuse a name search in very large libraries; the Explorer then says so.
+
+### Sharing a Link to an Item
+
+Select an item and click **Copy link** to copy a page address that reopens the Explorer on that item. Whoever opens it still needs access to the site and sees only what their own account can see. A web part with *Prevent viewers from changing the site* turned on ignores the site named in the link.
 
 ### External User Detection
 
@@ -486,6 +506,10 @@ By default the web part opens on the **Home** screen. You can change this so it 
 ### Hiding Tools
 
 The property pane's **Tools** group has a toggle for each tool: **Hide Permissions Report**, **Hide Permissions Explorer**, and **Hide User Access**. A hidden tool's card is removed from the home screen. If the default view is set to a tool you have hidden, the web part opens on the home screen instead.
+
+### Scan Defaults
+
+The property pane's **Scan defaults** group sets the starting value of **Include system and hidden libraries**, **Exclude Limited Access entries**, and **Exclude Sharing Links entries** for this web part. A viewer who changes one of these in Settings keeps their own choice from then on; viewers who never touch a setting follow the default, including later changes to it.
 
 ### Setting a Default Site and Locking It
 

@@ -24,6 +24,10 @@ export interface ISmartPermissionsWebPartProps {
   defaultSiteUrl?: string;
   /** When true, Change URL is hidden so viewers can't point the part at another site. */
   lockSiteUrl?: boolean;
+  /** Defaults for the scan settings, used until a viewer changes them in Settings. */
+  defaultIncludeHidden?: boolean;
+  defaultExcludeLimitedAccess?: boolean;
+  defaultExcludeSharingLinks?: boolean;
 }
 
 export default class SmartPermissionsWebPart extends BaseClientSideWebPart<ISmartPermissionsWebPartProps> {
@@ -95,6 +99,9 @@ ${err?.stack ?? ''}`)
         ].filter((v): v is AppView => !!v),
         defaultSiteUrl: this.properties.defaultSiteUrl,
         lockSiteUrl: !!this.properties.lockSiteUrl,
+        defaultIncludeHidden: !!this.properties.defaultIncludeHidden,
+        defaultExcludeLimitedAccess: !!this.properties.defaultExcludeLimitedAccess,
+        defaultExcludeSharingLinks: !!this.properties.defaultExcludeSharingLinks,
         brandColors: this._brandColors,
         isInverted: this._isInverted,
       });
@@ -167,6 +174,14 @@ ${err?.stack ?? ''}`)
                 description: strings.PropertyPane_DefaultSiteUrlDescription,
               }),
               PropertyPaneToggle('lockSiteUrl', { label: strings.PropertyPane_LockSiteUrl }),
+            ],
+          },
+          {
+            groupName: strings.PropertyPane_DefaultsGroupName,
+            groupFields: [
+              PropertyPaneToggle('defaultIncludeHidden', { label: strings.IncludeHiddenLabel }),
+              PropertyPaneToggle('defaultExcludeLimitedAccess', { label: strings.ExcludeLimitedAccessLabel }),
+              PropertyPaneToggle('defaultExcludeSharingLinks', { label: strings.ExcludeSharingLinksLabel }),
             ],
           },
         ],
