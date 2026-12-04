@@ -1,7 +1,12 @@
 import { Version } from '@microsoft/sp-core-library';
-import type { IPropertyPaneConfiguration } from '@microsoft/sp-property-pane';
+import {
+  IPropertyPaneConfiguration,
+  PropertyPaneDropdown,
+  PropertyPaneTextField,
+  PropertyPaneToggle,
+} from '@microsoft/sp-property-pane';
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
-import { ThemeProvider, IReadonlyTheme } from '@microsoft/sp-component-base';
+import type { IReadonlyTheme } from '@microsoft/sp-component-base';
 import * as React from 'react';
 import * as ReactDom from 'react-dom';
 
@@ -25,6 +30,8 @@ export default class SmartPermissionsWebPart extends BaseClientSideWebPart<ISmar
   private _sp: SharePointService;
   private _excel: ExcelExportService;
   private _isInverted = false;
+  /** Set as onInit's last step. SPFx raises onThemeChanged (and may render) before onInit. */
+  private _partReady = false;
   private _brandColors: IBrandColors = {
     primary:  '#0078d4',
     darkAlt:  '#106ebe',
@@ -41,36 +48,40 @@ export default class SmartPermissionsWebPart extends BaseClientSideWebPart<ISmar
       this._excel = new ExcelExportService();
     } catch (err: any) {
       return Promise.reject(
-        new Error(`[SmartPermissions] Service init failed: ${err?.message ?? String(err)}\n${err?.stack ?? ''}`)
+        new Error(`[SmartPermissions] Service init failed: ${err?.message ?? String(err)}
+${err?.stack ?? ''}`)
       );
     }
 
-    // Read the current SharePoint site theme color and re-render when it changes.
-    try {
-      const themeProvider = this.context.serviceScope.consume(ThemeProvider.serviceKey);
-      const applyTheme = (theme: IReadonlyTheme | undefined): void => {
-        const p = theme?.palette;
-        this._isInverted = !!theme?.isInverted;
-        if (p?.themePrimary) {
-          this._brandColors = {
-            primary:  p.themePrimary,
-            darkAlt:  p.themeDarkAlt  ?? p.themePrimary,
-            dark:     p.themeDark     ?? p.themePrimary,
-            darker:   p.themeDarker   ?? p.themeDark ?? p.themePrimary,
-            light:    p.themeLight    ?? '#c7e0f4',
-            lighter:  p.themeLighter  ?? '#deecf9',
-          };
-        }
-        this.render();
-      };
-      applyTheme(themeProvider.tryGetTheme());
-      themeProvider.themeChangedEvent.add(this, (args) => applyTheme(args.theme));
-    } catch { /* theme unavailable — keep default blue */ }
+    return super.onInit().then(() => {
+      this._partReady = true;
+    });
+  }
 
-    return super.onInit();
+  // SPFx calls this BEFORE onInit with the first theme, and again whenever the site theme
+  // changes. Store the theme but only repaint once initialized: before onInit,
+  // this.properties/this.context are not populated and rendering would throw inside host
+  // code (surfacing only as "[object Object]"). SPFx renders after onInit resolves anyway.
+  protected onThemeChanged(theme: IReadonlyTheme | undefined): void {
+    const p = theme?.palette;
+    this._isInverted = !!theme?.isInverted;
+    if (p?.themePrimary) {
+      this._brandColors = {
+        primary:  p.themePrimary,
+        darkAlt:  p.themeDarkAlt  ?? p.themePrimary,
+        dark:     p.themeDark     ?? p.themePrimary,
+        darker:   p.themeDarker   ?? p.themeDark ?? p.themePrimary,
+        light:    p.themeLight    ?? '#c7e0f4',
+        lighter:  p.themeLighter  ?? '#deecf9',
+      };
+    }
+    if (!this._partReady) return;
+    this.render();
   }
 
   public render(): void {
+    // First statement, before any getter: not initialized yet — SPFx renders again later.
+    if (!this._partReady || !this._sp) return;
     try {
       const element = React.createElement(App, {
         context: this.context,
@@ -114,59 +125,49 @@ export default class SmartPermissionsWebPart extends BaseClientSideWebPart<ISmar
     return Version.parse('1.0');
   }
 
+  // Property changes apply when the author clicks Apply, not on every keystroke: the site
+  // URL field would otherwise reset the connected site and remount the tools per character.
+  protected get disableReactivePropertyChanges(): boolean {
+    return true;
+  }
+
   protected getPropertyPaneConfiguration(): IPropertyPaneConfiguration {
-    // Construct the dropdown field descriptor directly to avoid any runtime
-    // import of @microsoft/sp-property-pane (which is an AMD external and
-    // cannot be require()'d dynamically in the workbench without a CSP error).
-    // PropertyPaneFieldType.Dropdown = 6 (stable since SPFx 1.x).
-    const dropdownField: any = {
-      type: 6,
-      targetProperty: 'defaultView',
-      properties: {
-        label: strings.PropertyPane_DefaultViewLabel,
-        options: [
-          { key: 'home', text: strings.PropertyPane_View_Home },
-          { key: 'report', text: strings.PropertyPane_View_Report },
-          { key: 'explorer', text: strings.PropertyPane_View_Explorer },
-          { key: 'userAccess', text: strings.PropertyPane_View_UserAccess },
-        ],
-        selectedKey: this.properties.defaultView ?? 'home',
-      },
-    };
-    // PropertyPaneFieldType.TextField = 3, Toggle = 5 (same stability note as above).
-    const toggle = (targetProperty: string, label: string): any => ({
-      type: 5,
-      targetProperty,
-      properties: { label, checked: !!(this.properties as any)[targetProperty] },
-    });
-    const siteUrlField: any = {
-      type: 3,
-      targetProperty: 'defaultSiteUrl',
-      properties: {
-        label: strings.PropertyPane_DefaultSiteUrlLabel,
-        description: strings.PropertyPane_DefaultSiteUrlDescription,
-        value: this.properties.defaultSiteUrl ?? '',
-      },
-    };
     return {
       pages: [{
         header: { description: strings.PropertyPane_HeaderDescription },
         groups: [
           {
             groupName: strings.PropertyPane_GroupName,
-            groupFields: [dropdownField],
+            groupFields: [
+              PropertyPaneDropdown('defaultView', {
+                label: strings.PropertyPane_DefaultViewLabel,
+                options: [
+                  { key: 'home', text: strings.PropertyPane_View_Home },
+                  { key: 'report', text: strings.PropertyPane_View_Report },
+                  { key: 'explorer', text: strings.PropertyPane_View_Explorer },
+                  { key: 'userAccess', text: strings.PropertyPane_View_UserAccess },
+                ],
+                selectedKey: this.properties.defaultView ?? 'home',
+              }),
+            ],
           },
           {
             groupName: strings.PropertyPane_ToolsGroupName,
             groupFields: [
-              toggle('hideReport', strings.PropertyPane_HideReport),
-              toggle('hideExplorer', strings.PropertyPane_HideExplorer),
-              toggle('hideUserAccess', strings.PropertyPane_HideUserAccess),
+              PropertyPaneToggle('hideReport', { label: strings.PropertyPane_HideReport }),
+              PropertyPaneToggle('hideExplorer', { label: strings.PropertyPane_HideExplorer }),
+              PropertyPaneToggle('hideUserAccess', { label: strings.PropertyPane_HideUserAccess }),
             ],
           },
           {
             groupName: strings.PropertyPane_SiteGroupName,
-            groupFields: [siteUrlField, toggle('lockSiteUrl', strings.PropertyPane_LockSiteUrl)],
+            groupFields: [
+              PropertyPaneTextField('defaultSiteUrl', {
+                label: strings.PropertyPane_DefaultSiteUrlLabel,
+                description: strings.PropertyPane_DefaultSiteUrlDescription,
+              }),
+              PropertyPaneToggle('lockSiteUrl', { label: strings.PropertyPane_LockSiteUrl }),
+            ],
           },
         ],
       }],

@@ -9,6 +9,7 @@ import {
   Spinner,
   MessageBar,
   MessageBarBody,
+  MessageBarActions,
   ProgressBar,
   Combobox,
   Option,
@@ -160,6 +161,9 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
 
   // ── User access ──
   const [selectedUser, setSelectedUser] = React.useState('');
+  // Display name of the selected user. Users found through the tenant-wide search aren't in
+  // siteUsers, so looking the name up there later would fall back to the raw claims login.
+  const [selectedUserName, setSelectedUserName] = React.useState('');
   const [userFilter, setUserFilter] = React.useState('');
   // Tenant-wide people-picker suggestions for users not in the site's list
   const [tenantSuggestions, setTenantSuggestions] = React.useState<SiteUserInfo[]>([]);
@@ -294,10 +298,11 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
 
   const handleExport = async (): Promise<void> => {
     const user = siteUsers.find((u) => u.loginName === selectedUser);
+    const exportName = selectedUserName || user?.displayName || selectedUser;
     setIsExporting(true);
     setExportError('');
     try {
-      await excel.exportUserAccess(sortedAccessItems, siteUrl.trim(), user?.displayName ?? selectedUser);
+      await excel.exportUserAccess(sortedAccessItems, siteUrl.trim(), exportName);
     } catch (err: any) {
       setExportError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
     } finally {
@@ -394,20 +399,24 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
   // as "Not in this site" suggestions once the filter has 3+ characters.
   React.useEffect(() => {
     const q = userFilter.trim();
-    if (q.length < 3 || !isConnected || userAccessBusy) {
+    // Nothing to suggest once the box just shows the user that was picked.
+    if (q.length < 3 || !isConnected || userAccessBusy || q === selectedUserName) {
       setTenantSuggestions([]);
       return;
     }
+    // A slower response for earlier text must not replace the suggestions for newer text.
+    let ignore = false;
     const timer = setTimeout(() => {
       sp.searchTenantUsers(siteUrl.trim(), q)
         .then((results) => {
+          if (ignore) return;
           const existing = new Set(siteUsers.map((u) => u.loginName.toLowerCase()));
           setTenantSuggestions(results.filter((r) => !existing.has(r.loginName.toLowerCase())));
         })
-        .catch(() => setTenantSuggestions([]));
+        .catch(() => { if (!ignore) setTenantSuggestions([]); });
     }, 300);
-    return () => clearTimeout(timer);
-  }, [userFilter, isConnected, userAccessBusy, siteUsers]);
+    return () => { ignore = true; clearTimeout(timer); };
+  }, [userFilter, isConnected, userAccessBusy, siteUsers, selectedUserName]);
 
   // ── User selection ───────────────────────────────────────────────────────
 
@@ -431,6 +440,7 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
     setSiteOwners([]);
     const displayName =
       knownDisplayName ?? siteUsers.find((u) => u.loginName === login)?.displayName ?? login;
+    setSelectedUserName(displayName);
     setUserAccessStatus(formatString(strings.CheckingAccessForStatus, displayName));
 
     try {
@@ -540,12 +550,18 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
             appearance="secondary"
             onClick={() => {
               setSelectedUser('');
+              setSelectedUserName('');
               setUserFilter('');
               setUserAccessItems([]);
               setUserAccessStatus('');
               setIsFullSiteAccess(false);
               setUserAccessError('');
               setGraphPermissionRequired(false);
+              // Warnings from the previous result must not stay on screen with nothing selected.
+              setRoleAssignmentsDenied(false);
+              setUserAccessIncomplete(false);
+              setSiteOwners([]);
+              setExportError('');
               setVisibleCount(PAGE_SIZE);
             }}
           >
@@ -664,6 +680,15 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
       {!showHistory && connectError && (
         <MessageBar intent="error" style={{ marginBottom: tokens.spacingVerticalM }}>
           <MessageBarBody>{connectError}</MessageBarBody>
+          <MessageBarActions>
+            <Button
+              size="small"
+              onClick={() => { handleConnect().catch((e) => console.error('[SmartPermissions] UserAccess handleConnect failed:', e)); }}
+              disabled={isConnecting}
+            >
+              {strings.RetryButton}
+            </Button>
+          </MessageBarActions>
         </MessageBar>
       )}
       {!showHistory && connectStatus && !connectError && (
@@ -748,7 +773,7 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
           )}
 
           {!userAccessBusy && isFullSiteAccess && (
-            <MessageBar intent="success" style={{ marginBottom: tokens.spacingVerticalM }}>
+            <MessageBar intent="info" style={{ marginBottom: tokens.spacingVerticalM }}>
               <MessageBarBody>
                 {strings.FullControlAccessPre} <strong>{strings.FullControlWord}</strong> {strings.FullControlAccessPost}
               </MessageBarBody>
@@ -811,7 +836,12 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
                 icon={<ArrowDownload24Regular />}
                 onClick={() => {
                   const user = siteUsers.find((u) => u.loginName === selectedUser);
-                  excel.exportUserAccessCsv(sortedAccessItems, siteUrl.trim(), user?.displayName ?? selectedUser);
+                  setExportError('');
+                  try {
+                    excel.exportUserAccessCsv(sortedAccessItems, siteUrl.trim(), selectedUserName || user?.displayName || selectedUser);
+                  } catch (err: any) {
+                    setExportError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
+                  }
                 }}
                 disabled={isExporting}
               >
@@ -841,7 +871,8 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
             <Body1 style={{ color: tokens.colorNeutralForeground3 }}>{strings.NoResultsMatchFilters}</Body1>
           )}
           {!userAccessBusy && sortedAccessItems.length > 0 && (
-            <table className={styles.accessTable} aria-label={strings.UserAccessResultsLabel}>
+            <div style={{ overflowX: 'auto' }}>
+              <table className={styles.accessTable} aria-label={strings.UserAccessResultsLabel}>
               <thead>
                 <tr>
                   {(
@@ -931,6 +962,7 @@ export const UserAccessView: React.FC<UserAccessViewProps> = ({ sp, excel, siteU
                 ))}
               </tbody>
             </table>
+            </div>
           )}
           {!userAccessBusy && visibleCount < sortedAccessItems.length && (
             <div style={{ textAlign: 'center', marginTop: tokens.spacingVerticalM }}>

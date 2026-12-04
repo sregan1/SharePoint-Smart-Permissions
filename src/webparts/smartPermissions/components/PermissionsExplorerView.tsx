@@ -71,11 +71,23 @@ const useStyles = makeStyles({
     paddingRight: tokens.spacingHorizontalM,
     overflowY: 'auto',
     maxHeight: '600px',
+    // Stacked layout: the divider and side padding no longer separate two columns.
+    '@media (max-width: 700px)': {
+      borderRight: 'none',
+      paddingRight: 0,
+      borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+      paddingBottom: tokens.spacingVerticalM,
+      maxHeight: '300px',
+    },
   },
   permPanel: {
     paddingLeft: tokens.spacingHorizontalM,
     overflowY: 'auto',
     maxHeight: '600px',
+    '@media (max-width: 700px)': {
+      paddingLeft: 0,
+      maxHeight: 'none',
+    },
   },
   treeNode: {
     display: 'flex',
@@ -204,7 +216,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
         tabIndex={node.serverRelativeUrl === focusedUrl ? 0 : -1}
         ref={(el) => registerRef(node.serverRelativeUrl, el)}
         className={`${styles.treeNode} ${isSelected ? styles.treeNodeSelected : ''}`}
-        style={{ paddingLeft: `${depth * 16 + 4}px` }}
+        style={{ paddingInlineStart: `${depth * 16 + 4}px` }}
         onClick={(e) => { e.stopPropagation(); onRowClick(node); }}
         data-structure-version={structureVersion}
       >
@@ -282,7 +294,7 @@ const TreeNode: React.FC<TreeNodeProps> = ({
         <div
           role="none"
           style={{
-            paddingLeft: `${(depth + 1) * 16 + 24}px`,
+            paddingInlineStart: `${(depth + 1) * 16 + 24}px`,
             color: tokens.colorPaletteRedForeground1,
             fontSize: tokens.fontSizeBase200,
           }}
@@ -763,7 +775,13 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
 
   // ── Expand groups helper ──────────────────────────────────────────────────
 
+  // Read at call time, so a load that started before the checkbox was toggled still
+  // honors the current setting instead of the one captured in its closure.
+  const expandGroupsRef = React.useRef(expandGroups);
+  expandGroupsRef.current = expandGroups;
+
   const withGroupExpansion = React.useCallback(async (users: UserPermissionInfo[]): Promise<UserPermissionInfo[]> => {
+    const expandGroups = expandGroupsRef.current;
     // Fetch all group members in parallel, using a session cache to avoid repeat calls
     await Promise.all(
       users
@@ -800,7 +818,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       }
     }
     return expanded;
-  }, [expandGroups, siteUrl]);
+  }, [siteUrl]);
 
   // ── Select node ──────────────────────────────────────────────────────────
 
@@ -818,6 +836,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
     setParentPerms(null);
     setParentPermsName('');
     setParentPermsError('');
+    setParentPermsLoading(false); // a superseded parent fetch no longer clears this itself
     rawNodePermsRef.current = [];
     rawParentPermsRef.current = null;
 
@@ -861,6 +880,10 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
 
   React.useEffect(() => {
     if (!selectedNode) return;
+    // A slow expansion for the node that was selected when the box was toggled must not
+    // overwrite the table of a node selected since.
+    const selection = selectionRef.current;
+    const isCurrentSelection = (): boolean => selectionRef.current === selection;
     // Re-expand node permissions (only relevant when the node has unique permissions).
     if (rawNodePermsRef.current.length > 0) {
       setNodeLoading(true);
@@ -868,10 +891,12 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       setNodeError('');
       withGroupExpansion(rawNodePermsRef.current)
         .then((expanded) => {
+          if (!isCurrentSelection()) return;
           setNodePerms(expanded);
           setNodeLoading(false);
         })
         .catch((e: any) => {
+          if (!isCurrentSelection()) return;
           setNodeError(e?.message ?? String(e));
           setNodeLoading(false);
         });
@@ -880,8 +905,8 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
     if (showParentPerms && rawParentPermsRef.current !== null) {
       setParentPerms(null);
       withGroupExpansion(rawParentPermsRef.current)
-        .then((expanded) => setParentPerms(expanded))
-        .catch((e: any) => setParentPermsError(e?.message ?? String(e)));
+        .then((expanded) => { if (isCurrentSelection()) setParentPerms(expanded); })
+        .catch((e: any) => { if (isCurrentSelection()) setParentPermsError(e?.message ?? String(e)); });
     }
   }, [expandGroups]);
 
@@ -895,6 +920,10 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
   const handleShowParentPerms = async (nodeOverride?: FolderFileNode): Promise<void> => {
     const target = nodeOverride ?? selectedNode;
     if (!target) return;
+    // Only the latest selection may write results: a slower fetch for a node clicked
+    // earlier must not put its parent's permissions under the current node.
+    const selection = selectionRef.current;
+    const isCurrentSelection = (): boolean => selectionRef.current === selection;
     setParentPermsLoading(true);
     setParentPermsError('');
     try {
@@ -903,19 +932,22 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
         target.serverRelativeUrl,
         abortRef.current?.signal,
       );
+      if (!isCurrentSelection()) return;
       if (result) {
         rawParentPermsRef.current = result.users;
         setParentPermsName(result.name);
-        setParentPerms(await withGroupExpansion(result.users));
+        const expandedParent = await withGroupExpansion(result.users);
+        if (!isCurrentSelection()) return;
+        setParentPerms(expandedParent);
       } else {
         rawParentPermsRef.current = [];
         setParentPerms([]);
         setParentPermsName('');
       }
     } catch (err: any) {
-      setParentPermsError(err?.message ?? String(err));
+      if (isCurrentSelection()) setParentPermsError(err?.message ?? String(err));
     } finally {
-      setParentPermsLoading(false);
+      if (isCurrentSelection()) setParentPermsLoading(false);
     }
   };
 
@@ -987,6 +1019,7 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
       )}
       {connectStatus && !connectError && (
         <Body1
+          role="status"
           style={{
             color: isConnected
               ? tokens.colorStatusSuccessForeground1
@@ -1050,15 +1083,15 @@ export const PermissionsExplorerView: React.FC<PermissionsExplorerViewProps> = (
                 <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{strings.LegendItemHasUnique}</Text>
               </span>
               <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <ArrowCircleDown16Regular style={{ color: tokens.colorNeutralForeground3 }} />
+                <ArrowCircleDown16Regular aria-hidden="true" style={{ color: tokens.colorNeutralForeground3 }} />
                 <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{strings.LegendContainsUniqueBelow}</Text>
               </span>
               <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <ArrowTriangleDown style={{ color: tokens.colorNeutralForeground3 }} />
+                <ArrowTriangleDown aria-hidden="true" style={{ color: tokens.colorNeutralForeground3 }} />
                 <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{strings.LegendContainsExternalBelow}</Text>
               </span>
               <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <PersonWarning16Regular style={{ color: tokens.colorPaletteRedForeground1 }} />
+                <PersonWarning16Regular aria-hidden="true" style={{ color: tokens.colorPaletteRedForeground1 }} />
                 <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>{strings.LegendExternalOnItem}</Text>
               </span>
             </div>

@@ -4,6 +4,8 @@ import {
   Card,
   Text,
   Body1,
+  MessageBar,
+  MessageBarBody,
   Tooltip,
   makeStyles,
   tokens,
@@ -137,25 +139,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, canManagePermiss
     <div>
       <div className={styles.root}>
         {canManagePermissions === false && (
-          <div style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: tokens.spacingHorizontalS,
-            padding: tokens.spacingVerticalM,
-            marginBottom: tokens.spacingVerticalL,
-            background: tokens.colorPaletteYellowBackground1,
-            border: `1px solid ${tokens.colorPaletteYellowBorder1}`,
-            borderRadius: tokens.borderRadiusMedium,
-            color: tokens.colorNeutralForeground1,
-            fontSize: tokens.fontSizeBase300,
-            lineHeight: tokens.lineHeightBase300,
-          }}>
-            <span aria-hidden="true" style={{ flexShrink: 0, fontSize: '16px' }}>⚠️</span>
-            <span>
+          <MessageBar intent="warning" style={{ marginBottom: tokens.spacingVerticalL }}>
+            <MessageBarBody>
               <strong>{strings.SiteOwnerRequiredTitle} </strong>
               {strings.SiteOwnerRequiredDesc}
-            </span>
-          </div>
+            </MessageBarBody>
+          </MessageBar>
         )}
 
         <div className={styles.subtitle}>

@@ -87,6 +87,12 @@ function scanLabel(siteUrl: string, allSites?: boolean): string {
 // Excel's hard limit on rows per worksheet.
 const MAX_SHEET_ROWS = 1048576;
 
+/** 'Unique' / 'Inherited', marked when the scan couldn't confirm the entry's permissions. */
+function permissionSourceLabel(entry: PermissionEntry): string {
+  const base = entry.hasUniquePermissions ? 'Unique' : 'Inherited';
+  return entry.scanIncomplete ? `${base} (could not read)` : base;
+}
+
 export class ExcelExportService {
   async exportUserAccess(
     entries: PermissionEntry[],
@@ -217,19 +223,20 @@ export class ExcelExportService {
     ];
     for (const entry of entries) {
       if (entry.uniquePermissions.length === 0) {
-        rows.push([entry.objectType, entry.serverRelativeUrl, entryDisplayName(entry), entry.hasUniquePermissions ? 'Unique' : 'Inherited', '', '', '', '', siteUrl]);
+        rows.push([entry.objectType, entry.serverRelativeUrl, entryDisplayName(entry), permissionSourceLabel(entry), '', '', '', '', entry.siteUrl || siteUrl]);
       } else {
         for (const user of entry.uniquePermissions) {
           rows.push([
             entry.objectType,
             entry.serverRelativeUrl,
             entryDisplayName(entry),
-            entry.hasUniquePermissions ? 'Unique' : 'Inherited',
+            permissionSourceLabel(entry),
             user.displayName,
             user.sourceGroup ?? 'Direct',
             friendlyPrincipalType(user.principalType),
             user.roles.join('; '),
-            siteUrl,
+            // Per entry: a tenant-wide or subsite scan spans many sites.
+            entry.siteUrl || siteUrl,
           ]);
         }
       }
@@ -326,6 +333,7 @@ export class ExcelExportService {
       'Access Via',
       'Principal Type',
       'Permission Level',
+      'Site URL',
     ];
 
     // Creates a details sheet with its header row, frozen pane, widths and filter. A
@@ -347,10 +355,10 @@ export class ExcelExportService {
       ws.views = [{ state: 'frozen', xSplit: 0, ySplit: 1 }];
 
       // Column widths
-      [10, 55, 35, 18, 35, 30, 16, 20].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+      [10, 55, 35, 18, 35, 30, 16, 20, 45].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
       // Auto-filter on header row
-      ws.autoFilter = { from: 'A1', to: 'H1' };
+      ws.autoFilter = { from: 'A1', to: 'I1' };
       return ws;
     };
 
@@ -387,7 +395,7 @@ export class ExcelExportService {
       }
 
       // Thin bottom border after each entry group
-      for (let c = 1; c <= 8; c++) {
+      for (let c = 1; c <= 9; c++) {
         const cell = ws.getCell(rowIndex - 1, c);
         cell.border = {
           ...cell.border,
@@ -435,7 +443,7 @@ export class ExcelExportService {
 
     // Col 4: Permission Source
     const sourceCell = row.getCell(4);
-    sourceCell.value = entry.hasUniquePermissions ? 'Unique' : 'Inherited';
+    sourceCell.value = permissionSourceLabel(entry);
     sourceCell.font = {
       italic: !entry.hasUniquePermissions,
       color: {
@@ -460,6 +468,10 @@ export class ExcelExportService {
       roleCell.fill = argbFill(roleColor(user.roles, user.roleTypeKinds));
       roleCell.alignment = { vertical: 'middle' };
     }
+
+    // Col 9: Site URL — rows from a tenant-wide or subsite scan span many sites.
+    row.getCell(9).value = entry.siteUrl;
+    row.getCell(9).alignment = { vertical: 'middle' };
 
     row.commit();
   }

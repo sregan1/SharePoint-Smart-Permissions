@@ -21,6 +21,18 @@ jobs:
           node-version: '18'
           cache: 'npm'
 
+      # A tag that disagrees with the package versions would publish an .sppkg whose own
+      # version doesn't match its release, so fail before building anything.
+      - name: Verify tag matches package versions
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          SOL="$(node -p "require('./config/package-solution.json').solution.version")"
+          if [ "$TAG" != "$PKG" ] || [ "$SOL" != "$TAG.0" ]; then
+            echo "Tag v$TAG does not match package.json ($PKG) / package-solution.json ($SOL, expected $TAG.0)" >&2
+            exit 1
+          fi
+
       - name: Install gulp-cli
         run: npm install -g gulp-cli
 

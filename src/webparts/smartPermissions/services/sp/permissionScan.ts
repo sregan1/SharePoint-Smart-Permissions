@@ -10,6 +10,13 @@ import { getGroupMembers } from './groups';
 
 // ── Permissions Report scan ──────────────────────────────────────────────────
 
+/**
+ * Sentinel for "this container's permissions could not be read". Compared by reference:
+ * anything inheriting it is flagged incomplete instead of being reported as having no
+ * access (or as having a more distant ancestor's permissions). Never mutated.
+ */
+const UNKNOWN_PERMS: UserPermissionInfo[] = [];
+
 export async function scanPermissions(client: SpApiClient, 
     options: ReportOptions,
     onProgress: (progress: ScanProgress) => void,
@@ -138,7 +145,7 @@ async function scanSite(client: SpApiClient,
       const webData = await client.getJson(
         `${siteUrl}/_api/web` +
           `?$select=Title,Url,ServerRelativeUrl,HasUniqueRoleAssignments` +
-          `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`,
+          `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`, 0, signal
       );
       sitePerms = toPermissionInfoList(valueArray(webData.RoleAssignments));
       const siteEntry: PermissionEntry = {
@@ -160,10 +167,13 @@ async function scanSite(client: SpApiClient,
         flags.roleAssignmentsDenied = true;
         flags.deniedPaths.push(siteUrl);
       }
+      // Lists and items that inherit from the site get these unreadable permissions:
+      // flag them as unknown rather than reporting them as having no access.
+      sitePerms = UNKNOWN_PERMS;
       // Fallback: no role assignments, just record the site.
       try {
         const webData = await client.getJson(
-          `${siteUrl}/_api/web?$select=Title,Url,ServerRelativeUrl`,
+          `${siteUrl}/_api/web?$select=Title,Url,ServerRelativeUrl`, 0, signal
         );
         const siteEntry: PermissionEntry = {
           objectType: ObjectType.Site,
@@ -176,6 +186,7 @@ async function scanSite(client: SpApiClient,
           scanIncomplete: denied ? undefined : true,
         };
         entries.push(siteEntry);
+        siteEntryRef = siteEntry; // so a later list-listing failure can still flag it
         onEntry?.(siteEntry);
       } catch { /* skip */ }
     }
@@ -237,23 +248,27 @@ async function scanSite(client: SpApiClient,
           const isLib = isLibraryTemplate(lib.BaseTemplate ?? 0);
 
           let libPerms = sitePerms;
-          let libIncomplete = false;
+          // Inheriting from a site whose permissions couldn't be read.
+          let libIncomplete = sitePerms === UNKNOWN_PERMS;
           if (lib.HasUniqueRoleAssignments && libUrl) {
             try {
               const raData = await client.getJson(
                 `${listApi(siteUrl, libUrl)}/RoleAssignments` +
                   `?$expand=Member,RoleDefinitionBindings` +
-                  `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`,
+                  `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
               );
               libPerms = toPermissionInfoList(valueArray(raData));
+              libIncomplete = false; // its own ACL was read
             } catch (err: any) {
               // This list genuinely has unique permissions we couldn't read (denied or
               // transient) — don't present the site's permissions as its own.
               libIncomplete = true;
-              libPerms = [];
+              // Its contents inherit these unreadable permissions: flag them as unknown
+              // rather than reporting them as having no access.
+              libPerms = UNKNOWN_PERMS;
               if (isPermissionDenied(err) && flags) {
                 flags.roleAssignmentsDenied = true;
-                flags.deniedPaths.push(`${siteUrl}${libUrl}`);
+                flags.deniedPaths.push(new URL(siteUrl).origin + libUrl); // libUrl is server-relative
               }
             }
           }
@@ -312,6 +327,39 @@ async function scanSite(client: SpApiClient,
       // duplicate expanded arrays for the thousands of entries that inherit from the same source.
       const expandedCache = new Map<UserPermissionInfo[], UserPermissionInfo[]>();
 
+      // Fetch every distinct group up front, concurrently (bounded by the scan concurrency),
+      // instead of one at a time as the loop below meets it. The loop then mostly reads
+      // the cache; a group that failed here is retried once there and flags its entry.
+      const pendingGroups = new Map<string, UserPermissionInfo>();
+      for (const entry of entries.slice(startIndex)) {
+        for (const up of entry.uniquePermissions) {
+          if (up.principalType !== 'SharePointGroup' && up.principalType !== 'SecurityGroup') continue;
+          const groupKey = up.loginName || up.displayName;
+          const cacheKey = up.principalType === 'SharePointGroup' ? `${siteUrl}|${groupKey}` : groupKey;
+          if (!memberCache.has(cacheKey) && !pendingGroups.has(cacheKey)) pendingGroups.set(cacheKey, up);
+        }
+      }
+      await client.runConcurrent(
+        Array.from(pendingGroups, ([cacheKey, up]) => async (): Promise<undefined> => {
+          if (signal?.aborted) return undefined;
+          try {
+            memberCache.set(
+              cacheKey,
+              await getGroupMembers(client, siteUrl, up.displayName, up.loginName, up.principalType, signal, up.groupId),
+            );
+          } catch (err: any) {
+            if (err?.isGraphPermissionError) {
+              // Won't change during this scan: remember it and show the one-time notice.
+              if (flags) flags.groupPermissionDenied = true;
+              memberCache.set(cacheKey, []);
+            }
+            // Any other failure stays uncached so the loop below retries it.
+          }
+          return undefined;
+        }),
+        client.scanConcurrency,
+      );
+
       for (const entry of entries.slice(startIndex)) {
         if (signal?.aborted) break;
 
@@ -322,6 +370,7 @@ async function scanSite(client: SpApiClient,
 
         const originalRef = entry.uniquePermissions;
         const expanded: UserPermissionInfo[] = [];
+        let expansionFailed = false;
         for (const up of originalRef) {
           expanded.push(up);
           if (up.principalType === 'SharePointGroup' || up.principalType === 'SecurityGroup') {
@@ -331,19 +380,32 @@ async function scanSite(client: SpApiClient,
             if (memberCache.has(cacheKey)) {
               members = memberCache.get(cacheKey)!;
             } else {
+              let cacheResult = true;
               try {
                 members = await getGroupMembers(client, siteUrl, up.displayName, up.loginName, up.principalType, signal, up.groupId);
               } catch (err: any) {
-                if (err?.isGraphPermissionError && flags) flags.groupPermissionDenied = true;
                 members = [];
+                if (err?.isGraphPermissionError) {
+                  // Won't change during this scan: remember it and show the one-time notice.
+                  if (flags) flags.groupPermissionDenied = true;
+                } else {
+                  // Transient or unknown failure: don't remember it as "no members" for the
+                  // rest of the scan, and don't present this entry as fully expanded.
+                  cacheResult = false;
+                  expansionFailed = true;
+                }
               }
-              memberCache.set(cacheKey, members);
+              if (cacheResult) memberCache.set(cacheKey, members);
             }
             members.forEach((m) => expanded.push({ ...m, roles: [...up.roles], roleTypeKinds: up.roleTypeKinds, sourceGroup: up.displayName }));
           }
         }
         entry.uniquePermissions = expanded;
-        expandedCache.set(originalRef, expanded);
+        if (expansionFailed) {
+          entry.scanIncomplete = true;
+        } else {
+          expandedCache.set(originalRef, expanded);
+        }
       }
     }
   }
@@ -390,6 +452,8 @@ async function walkFolder(client: SpApiClient,
       [subFolders, files] = await fetchEnriched();
       uniquePermsLoaded = true;
     } catch {
+      // Cancelled: don't retry, fall back, or flag the parent incomplete.
+      if (signal?.aborted) return;
       // One retry of the enriched (unique-flags) query before giving up
       // richness — a single transient failure here previously dropped every
       // unique-permission flag for the whole subtree silently.
@@ -397,6 +461,7 @@ async function walkFolder(client: SpApiClient,
         [subFolders, files] = await fetchEnriched();
         uniquePermsLoaded = true;
       } catch {
+        if (signal?.aborted) return;
         try {
           [subFolders, files] = await Promise.all([
             client.getJsonPaged(
@@ -426,7 +491,8 @@ async function walkFolder(client: SpApiClient,
     // When the enriched query never succeeded, every entry below inherits the
     // parent's permissions as a best-effort fallback — flag them as
     // unknown/incomplete rather than presenting that as a confirmed result.
-    const branchIncomplete = !uniquePermsLoaded;
+    // Also incomplete when the parent's own permissions were unreadable (UNKNOWN_PERMS).
+    const branchIncomplete = !uniquePermsLoaded || parentPerms === UNKNOWN_PERMS;
 
     const visibleFolders = subFolders.filter((f: any) => !isSystemFolder(f.Name));
 
@@ -446,11 +512,14 @@ async function walkFolder(client: SpApiClient,
           const raData = await client.getJson(
             `${folderApi(siteUrl, subfolder.ServerRelativeUrl)}/ListItemAllFields/RoleAssignments` +
               `?$expand=Member,RoleDefinitionBindings` +
-              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`,
+              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
           );
           folderPerms = toPermissionInfoList(valueArray(raData));
           entryPerms = folderPerms;
           hasUnique = true;
+          // Its own ACL was read, so it is complete even below an unreadable parent
+          // (this branch only runs when the unique-flags listing loaded).
+          folderIncomplete = false;
         } catch (err: any) {
           // The listing already told us this folder has unique permissions; we just
           // can't read them. Report it as unique-but-unreadable instead of as
@@ -458,6 +527,8 @@ async function walkFolder(client: SpApiClient,
           hasUnique = true;
           entryPerms = [];
           folderIncomplete = true;
+          // Children inherit this folder's unreadable ACL, not its parent's.
+          folderPerms = UNKNOWN_PERMS;
           if (isPermissionDenied(err) && flags) {
             flags.roleAssignmentsDenied = true;
             flags.deniedPaths.push(subfolder.ServerRelativeUrl);
@@ -514,10 +585,11 @@ async function walkFolder(client: SpApiClient,
           const raData = await client.getJson(
             `${fileApi(siteUrl, file.ServerRelativeUrl)}/ListItemAllFields/RoleAssignments` +
               `?$expand=Member,RoleDefinitionBindings` +
-              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`,
+              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
           );
           filePerms = toPermissionInfoList(valueArray(raData));
           hasUnique = true;
+          fileIncomplete = false; // own ACL read; see the folder case above
         } catch (err: any) {
           // Known-unique but unreadable (see the folder case above).
           hasUnique = true;

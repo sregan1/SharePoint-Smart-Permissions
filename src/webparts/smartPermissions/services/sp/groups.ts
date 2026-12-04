@@ -25,7 +25,7 @@ export async function getGroupMembers(client: SpApiClient,
         const data = await client.getJson(
           `${siteUrl}/_api/web/sitegroups/${groupRef}/users` +
             // Fetch one extra to detect truncation without a separate count call
-            `?$select=LoginName,Title,IsHiddenInUI,PrincipalType&$top=${client.groupMemberCap + 1}`,
+            `?$select=LoginName,Title,IsHiddenInUI,PrincipalType&$top=${client.groupMemberCap + 1}`, 0, signal
         );
         // Sorted before expanding (not after) so a nested group's members stay under it.
         const rawMembers: any[] = valueArray(data)
@@ -39,7 +39,13 @@ export async function getGroupMembers(client: SpApiClient,
             // M365-connected SP groups commonly contain the backing M365 group as their only member.
             const nestedInfo = extractAadGroupInfo(u.LoginName ?? '');
             if (nestedInfo) {
-              const nestedMembers = await getAadGroupMembers(client, nestedInfo.id, nestedInfo.isOwners ? 'owners' : 'members');
+              let nestedMembers: UserPermissionInfo[] | null = null;
+              try {
+                nestedMembers = await getAadGroupMembers(client, nestedInfo.id, nestedInfo.isOwners ? 'owners' : 'members');
+              } catch {
+                // This nested group failed to expand; list it by name below instead of
+                // failing the whole SharePoint group.
+              }
               if (nestedMembers !== null) {
                 nestedMembers.forEach((m) => expanded.push({ ...m, isGroupMember: true }));
                 continue;
@@ -75,8 +81,11 @@ export async function getGroupMembers(client: SpApiClient,
           return capped;
         }
         return expanded;
-      } catch {
-        return [];
+      } catch (err: any) {
+        // A group that no longer exists really has no members. Any other failure (403,
+        // throttling, 5xx, abort) must not look like an empty group: let callers decide.
+        if (err?.statusCode === 404) return [];
+        throw err;
       }
     }
 
@@ -115,13 +124,19 @@ async function getAadGroupMembers(client: SpApiClient, groupId: string, endpoint
       const collect = async (id: string, kind: 'members' | 'owners', depth: number): Promise<void> => {
         // Graph rejects $top > 999, but the Settings UI allows a cap up to 5000 — clamp
         // the request and instead rely on @odata.nextLink to detect true truncation.
-        const result = await graph
+        let page = await graph
           .api(`/groups/${id}/${kind}`)
           .select('displayName,userPrincipalName,mail,id')
           .top(Math.min(cap + 1, 999))
           .get();
-        if (result?.['@odata.nextLink']) truncated = true;
-        const members: any[] = (result?.value ?? []).slice().sort((a: any, b: any) =>
+        const raw: any[] = [...(page?.value ?? [])];
+        // Follow @odata.nextLink until the cap is covered; Graph pages at 999 at most.
+        while (page?.['@odata.nextLink'] && raw.length <= cap) {
+          page = await graph.api(page['@odata.nextLink']).get();
+          raw.push(...(page?.value ?? []));
+        }
+        if (page?.['@odata.nextLink']) truncated = true;
+        const members: any[] = raw.sort((a: any, b: any) =>
           String(a.displayName ?? '').localeCompare(String(b.displayName ?? '')),
         );
         for (const m of members) {
@@ -172,6 +187,9 @@ async function getAadGroupMembers(client: SpApiClient, groupId: string, endpoint
       return out;
     } catch (err: any) {
       if (isGraphPermissionError(err)) return null;
-      return [];
+      // A deleted group has no members; any other failure must not look like an empty
+      // group, so let the caller decide (and avoid caching it).
+      if (err?.statusCode === 404) return [];
+      throw err;
     }
   }

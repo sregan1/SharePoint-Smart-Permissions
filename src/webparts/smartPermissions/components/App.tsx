@@ -56,6 +56,22 @@ function readIntSetting(key: string, min: number, max: number, fallback: number)
   }
 }
 
+// Storage can be unavailable (private browsing, blocked site data, sandboxed iframes such as
+// Teams): reads then fall back to the default and writes are skipped, never thrown.
+function readBoolSetting(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeSetting(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch { /* storage unavailable — setting just won't persist */ }
+}
+
 // Accepts a pasted page or library URL and reduces it to the web's base URL.
 // Returns null when the input isn't a usable http(s) URL.
 function normalizeSiteUrl(input: string): string | null {
@@ -101,9 +117,11 @@ function buildTheme(b: IBrandColors, isInverted: boolean): Theme {
     colorBrandBackgroundPressed:             b.dark,
     colorBrandBackgroundSelected:            b.darkAlt,
     colorBrandBackgroundStatic:              b.primary,
-    colorBrandBackground2:                   b.lighter,
-    colorBrandBackground2Hover:              b.light,
-    colorBrandBackground2Pressed:            b.light,
+    // Subtle brand backgrounds (info banners, selected rows): a pale tint is right on a light
+    // theme, but on an inverted one it would sit under light text — use the dark shades.
+    colorBrandBackground2:                   isInverted ? b.darker : b.lighter,
+    colorBrandBackground2Hover:              isInverted ? b.dark : b.light,
+    colorBrandBackground2Pressed:            isInverted ? b.dark : b.light,
     colorBrandBackground3Static:             b.dark,
     colorBrandBackground4Static:             b.darker,
     // Compound brand (checkboxes, radio buttons, sliders)
@@ -173,7 +191,7 @@ class ErrorBoundary extends React.Component<
       return (
         <div style={{
           padding: '16px', fontFamily: 'Consolas, monospace', fontSize: '13px',
-          background: '#fff3f3', color: '#242424', border: '1px solid #c00', borderRadius: '4px', margin: '8px',
+          background: 'Canvas', color: 'CanvasText', border: '1px solid #c00', borderRadius: '4px', margin: '8px',
         }}>
           <strong style={{ color: '#c00', fontSize: '14px' }}>{strings.RenderErrorTitle}</strong>
           <br /><br />
@@ -184,7 +202,7 @@ class ErrorBoundary extends React.Component<
               <strong>{strings.RenderErrorStackLabel}</strong>
               <pre style={{
                 fontSize: '11px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-                background: '#f5f5f5', padding: '8px', margin: '4px 0', borderRadius: '2px',
+                background: 'rgba(128,128,128,0.15)', padding: '8px', margin: '4px 0', borderRadius: '2px',
               }}>
                 {error.stack ?? strings.RenderErrorNoStack}
               </pre>
@@ -252,7 +270,7 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
 
   // Persist settings to localStorage and keep service in sync
   const [includeHidden, setIncludeHidden] = React.useState(
-    () => localStorage.getItem(LS_HIDDEN) === 'true',
+    () => readBoolSetting(LS_HIDDEN),
   );
   const [scanConcurrency, setScanConcurrencyRaw] = React.useState(
     () => readIntSetting(LS_CONCURRENCY, CONCURRENCY_MIN, CONCURRENCY_MAX, CONCURRENCY_DEFAULT),
@@ -265,23 +283,22 @@ export const App: React.FC<AppProps> = ({ context, sp, excel, defaultView, brand
   const setGroupMemberCap = (value: number): void =>
     setGroupMemberCapRaw(clampInt(value, GROUP_CAP_MIN, GROUP_CAP_MAX, GROUP_CAP_DEFAULT));
   const [excludeLimitedAccess, setExcludeLimitedAccess] = React.useState(
-    () => localStorage.getItem(LS_LIMITED_ACCESS) === 'true',
+    () => readBoolSetting(LS_LIMITED_ACCESS),
   );
   const [excludeSharingLinks, setExcludeSharingLinks] = React.useState(
-    () => localStorage.getItem(LS_SHARING_LINKS) === 'true',
+    () => readBoolSetting(LS_SHARING_LINKS),
   );
 
-  React.useEffect(() => { localStorage.setItem(LS_HIDDEN, String(includeHidden)); }, [includeHidden]);
-  React.useEffect(() => { localStorage.setItem(LS_LIMITED_ACCESS, String(excludeLimitedAccess)); }, [excludeLimitedAccess]);
-  React.useEffect(() => { localStorage.setItem(LS_SHARING_LINKS, String(excludeSharingLinks)); }, [excludeSharingLinks]);
-  React.useEffect(() => {
-    localStorage.setItem(LS_CONCURRENCY, String(scanConcurrency));
-    sp.scanConcurrency = scanConcurrency;
-  }, [scanConcurrency]);
-  React.useEffect(() => {
-    localStorage.setItem(LS_GROUP_CAP, String(groupMemberCap));
-    sp.groupMemberCap = groupMemberCap;
-  }, [groupMemberCap]);
+  React.useEffect(() => { writeSetting(LS_HIDDEN, String(includeHidden)); }, [includeHidden]);
+  React.useEffect(() => { writeSetting(LS_LIMITED_ACCESS, String(excludeLimitedAccess)); }, [excludeLimitedAccess]);
+  React.useEffect(() => { writeSetting(LS_SHARING_LINKS, String(excludeSharingLinks)); }, [excludeSharingLinks]);
+  // Applied during render rather than in an effect: child effects (a tool's auto-connect)
+  // run before parent effects, so an effect here would let the first requests use the
+  // service defaults instead of the saved settings. The assignment is idempotent.
+  sp.scanConcurrency = scanConcurrency;
+  sp.groupMemberCap = groupMemberCap;
+  React.useEffect(() => { writeSetting(LS_CONCURRENCY, String(scanConcurrency)); }, [scanConcurrency]);
+  React.useEffect(() => { writeSetting(LS_GROUP_CAP, String(groupMemberCap)); }, [groupMemberCap]);
 
   const [canManagePermissions, setCanManagePermissions] = React.useState<boolean | null>(null);
   const [siteOwners, setSiteOwners] = React.useState<{ title: string; email: string }[]>([]);

@@ -167,11 +167,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               value={scanConcurrency}
               min={1}
               max={10}
-              onChange={(_, d) =>
-                onScanConcurrencyChange(
-                  d.value !== undefined ? d.value : parseInt(d.displayValue ?? '4', 10),
-                )
-              }
+              onChange={(_, d) => {
+                // Only a committed value (arrows, Enter, blur) counts. Text typed on the way to
+                // a number ("1" on the way to "10") has no value yet and must not be saved.
+                if (typeof d.value === 'number') onScanConcurrencyChange(d.value);
+              }}
               style={{ width: '80px' }}
             />
             <Tooltip
@@ -200,11 +200,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               min={50}
               max={5000}
               step={50}
-              onChange={(_, d) =>
-                onGroupMemberCapChange(
-                  d.value !== undefined ? d.value : parseInt(d.displayValue ?? '500', 10),
-                )
-              }
+              onChange={(_, d) => {
+                if (typeof d.value === 'number') onGroupMemberCapChange(d.value);
+              }}
               style={{ width: '100px' }}
             />
             <Tooltip

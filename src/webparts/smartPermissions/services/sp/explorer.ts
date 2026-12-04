@@ -61,7 +61,9 @@ export async function getFolderContents(client: SpApiClient,
         ),
       ]);
       return toNodes(folders, filesArr, true);
-    } catch {
+    } catch (err) {
+      // Cancelled (e.g. the user switched libraries): don't send the fallback requests.
+      if (signal?.aborted) throw err;
       // Fallback: no HasUniqueRoleAssignments, fresh requests.
       const [folders, filesArr] = await Promise.all([
         client.getJsonPaged(
@@ -91,13 +93,13 @@ export async function getItemPermissions(client: SpApiClient,
         : `${fileApi(siteUrl, node.serverRelativeUrl)}/ListItemAllFields`;
 
     try {
-      const itemData = await client.getJson(`${base}?$select=HasUniqueRoleAssignments`);
+      const itemData = await client.getJson(`${base}?$select=HasUniqueRoleAssignments`, 0, signal);
       if (!itemData.HasUniqueRoleAssignments) return { hasUnique: false, users: [] };
 
       const raData = await client.getJson(
         `${base}/RoleAssignments` +
           `?$expand=Member,RoleDefinitionBindings` +
-          `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`,
+          `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
       );
       return { hasUnique: true, users: toPermissionInfoList(valueArray(raData)) };
     } catch (err) {
@@ -119,7 +121,7 @@ export async function scanNodeForExternalUsers(client: SpApiClient,
       : `${fileApi(siteUrl, node.serverRelativeUrl)}/ListItemAllFields`;
     try {
       const raData = await client.getJson(
-        `${base}/RoleAssignments?$expand=Member&$select=Member/LoginName`,
+        `${base}/RoleAssignments?$expand=Member&$select=Member/LoginName`, 0, signal
       );
       return valueArray(raData).some((ra: any) =>
         (ra.Member?.LoginName ?? '').toLowerCase().includes('#ext#'),
@@ -139,7 +141,8 @@ export async function getParentPermissions(client: SpApiClient,
 
     while (!signal?.aborted) {
       const lastSlash = currentUrl.lastIndexOf('/');
-      if (lastSlash <= 0) return null;
+      if (lastSlash < 0) return null;
+      // lastSlash === 0 steps up to '', which is the root site collection's own path.
       currentUrl = currentUrl.substring(0, lastSlash);
 
       if (currentUrl === siteServerRelUrl) {
@@ -147,7 +150,7 @@ export async function getParentPermissions(client: SpApiClient,
           const webData = await client.getJson(
             `${siteUrl}/_api/web` +
               `?$select=Title,ServerRelativeUrl` +
-              `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`,
+              `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`, 0, signal
           );
           return {
             name: webData.Title ?? siteUrl,
@@ -160,14 +163,20 @@ export async function getParentPermissions(client: SpApiClient,
       }
 
       try {
-        const base = `${folderApi(siteUrl, currentUrl)}/ListItemAllFields`;
-        const itemData = await client.getJson(`${base}?$select=HasUniqueRoleAssignments`);
+        let base = `${folderApi(siteUrl, currentUrl)}/ListItemAllFields`;
+        let itemData: any = await client.getJson(`${base}?$select=HasUniqueRoleAssignments`, 0, signal).catch(() => null);
+        if (typeof itemData?.HasUniqueRoleAssignments !== 'boolean') {
+          // A library's root folder has no list item of its own, so ask the list itself —
+          // otherwise a library with unique permissions is skipped and the site's shown.
+          base = listApi(siteUrl, currentUrl);
+          itemData = await client.getJson(`${base}?$select=HasUniqueRoleAssignments`, 0, signal).catch(() => null);
+        }
 
-        if (itemData.HasUniqueRoleAssignments) {
+        if (itemData?.HasUniqueRoleAssignments) {
           const raData = await client.getJson(
             `${base}/RoleAssignments` +
               `?$expand=Member,RoleDefinitionBindings` +
-              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`,
+              `&$select=Member/LoginName,Member/Title,Member/PrincipalType,RoleDefinitionBindings/Name,RoleDefinitionBindings/RoleTypeKind`, 0, signal
           );
           return {
             name: currentUrl.substring(currentUrl.lastIndexOf('/') + 1),
@@ -194,7 +203,7 @@ export async function getEffectivePermissions(client: SpApiClient,
         ? `${folderApi(siteUrl, node.serverRelativeUrl)}/ListItemAllFields`
         : `${fileApi(siteUrl, node.serverRelativeUrl)}/ListItemAllFields`;
     try {
-      const data = await client.getJson(`${base}?$select=EffectiveBasePermissions`);
+      const data = await client.getJson(`${base}?$select=EffectiveBasePermissions`, 0, signal);
       if (signal?.aborted) return '';
       return spBitmaskToLevel(
         parseInt(data.EffectiveBasePermissions?.High ?? '0', 10),

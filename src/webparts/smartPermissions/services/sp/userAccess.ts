@@ -285,7 +285,7 @@ export async function getUserAccess(client: SpApiClient,
     try {
       const userData = await client.getJson(
         `${siteUrl}/_api/web/siteusers/getbyloginname('${encodeURIComponent(odata(userLoginName))}')` +
-          `?$expand=Groups&$select=Title,LoginName,Email,Groups/LoginName,Groups/Id`,
+          `?$expand=Groups&$select=Title,LoginName,Email,Groups/LoginName,Groups/Id`, 0, signal
       );
       userTitle = userData.Title ?? userLoginName;
       userEmail = userData.Email ?? '';
@@ -318,7 +318,7 @@ export async function getUserAccess(client: SpApiClient,
       webData = await client.getJson(
         `${siteUrl}/_api/web` +
           `?$select=Title,Url,ServerRelativeUrl,HasUniqueRoleAssignments` +
-          `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`,
+          `&$expand=RoleAssignments/Member,RoleAssignments/RoleDefinitionBindings`, 0, signal
       );
       const allRa = valueArray(webData.RoleAssignments);
       debugLog('[SmartPermissions] getUserAccess: site RoleAssignments=%o',
@@ -409,6 +409,7 @@ export async function getUserAccess(client: SpApiClient,
       siteRoles = aadResult.roles;
       siteRoleTypeKinds = aadResult.roleTypeKinds;
       graphPermissionRequired = graphPermissionRequired || aadResult.graphUnavailable;
+      if (aadResult.inconclusive) ctx.flags.incomplete = true;
       debugLog('[SmartPermissions] getUserAccess: siteRoles after AAD fallback=%o graphPermissionRequired=%s',
         siteRoles, graphPermissionRequired);
     }
@@ -497,7 +498,7 @@ export async function getUserAccess(client: SpApiClient,
               // The expanded list query fell back, so this list's assignments weren't
               // loaded — fetch them directly instead of skipping the list.
               const raData = await client.getJson(
-                `${listApi(siteUrl, libUrl)}/RoleAssignments?$expand=Member,RoleDefinitionBindings&$select=${RA_SELECT}`,
+                `${listApi(siteUrl, libUrl)}/RoleAssignments?$expand=Member,RoleDefinitionBindings&$select=${RA_SELECT}`, 0, signal
               );
               libRas = valueArray(raData);
             } else {
@@ -519,7 +520,7 @@ export async function getUserAccess(client: SpApiClient,
             }
           }
         } catch (err) {
-          recordFailure(ctx, err, `${siteUrl}${libUrl}`);
+          recordFailure(ctx, err, new URL(siteUrl).origin + libUrl); // libUrl is server-relative
         }
 
         // Only library-like templates have Files/Folders to walk.
@@ -613,7 +614,7 @@ async function walkFoldersForUser(client: SpApiClient,
           if (signal?.aborted) return;
           try {
             const raData = await client.getJson(
-              `${api}/ListItemAllFields/RoleAssignments?$expand=Member,RoleDefinitionBindings&$select=${RA_SELECT}`,
+              `${api}/ListItemAllFields/RoleAssignments?$expand=Member,RoleDefinitionBindings&$select=${RA_SELECT}`, 0, signal
             );
             const resolved = await resolveRoles(ctx, valueArray(raData));
             if (resolved.roles.length > 0) {
@@ -675,7 +676,7 @@ async function checkM365ConnectedSiteRoles(client: SpApiClient,
     userLoginName: string,
     userEmail: string,
     actionableGroupRas: any[],
-  ): Promise<{ roles: string[]; roleTypeKinds: Record<string, number>; graphUnavailable: boolean }> {
+  ): Promise<{ roles: string[]; roleTypeKinds: Record<string, number>; graphUnavailable: boolean; inconclusive?: boolean }> {
     try {
       // GroupId lives on the site collection (_api/site), not the web.
       // AssociatedOwnerGroup/MemberGroup live on the web (_api/web).
@@ -743,8 +744,16 @@ async function checkM365ConnectedSiteRoles(client: SpApiClient,
         }
       } catch (err) {
         if (userAadId) {
-          // Direct lookup 404 = genuinely not an owner — a safe, confirmed negative.
-          isOwner = false;
+          if ((err as any)?.statusCode === 404) {
+            // Direct lookup 404 = genuinely not an owner — a safe, confirmed negative.
+            isOwner = false;
+          } else if (isGraphPermissionError(err)) {
+            ownerCheckFailed = true;
+          } else {
+            // Throttling or a server error says nothing about ownership: reporting "member"
+            // would under-report an Owner, so mark the result inconclusive instead.
+            return { roles: [], roleTypeKinds: {}, graphUnavailable: false, inconclusive: true };
+          }
         } else if (isGraphPermissionError(err) || (userProfileError && isGraphPermissionError(userProfileError))) {
           // Couldn't confirm the AAD id AND the fallback query also failed on
           // permissions — we have no reliable signal either way. Treating this as
@@ -809,7 +818,7 @@ async function getAadGroupSiteRoles(client: SpApiClient,
     userLoginName: string,
     userEmail: string,
     roleAssignments: any[],
-  ): Promise<{ roles: string[]; roleTypeKinds: Record<string, number>; graphUnavailable: boolean }> {
+  ): Promise<{ roles: string[]; roleTypeKinds: Record<string, number>; graphUnavailable: boolean; inconclusive?: boolean }> {
     // Include all non-user principals: SharePoint groups (pt=8) AND AAD/M365 groups (pt=4).
     // Direct user assignments (pt=1) are already handled by extractRoles.
     // We extend beyond AAD-only because M365-connected sites often use classic SP groups

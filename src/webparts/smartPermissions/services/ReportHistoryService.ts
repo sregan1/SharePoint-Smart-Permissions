@@ -57,21 +57,22 @@ export class ReportHistoryService {
       tx.onabort = () => finish(tx.error ?? new Error('IndexedDB write aborted'));
 
       const store = tx.objectStore(storeName);
-      const countReq = store.count();
-      countReq.onerror = () => finish(countReq.error);
-      countReq.onsuccess = () => {
-        if (countReq.result < MAX_REPORTS) {
-          store.put({ ...record, ownerKey: this.ownerKey });
+      // The limit applies per user: count and evict only this user's records, oldest first.
+      // Records are shared by everyone using the browser profile, so counting the whole
+      // store let one user's save delete another user's history.
+      const visibleKeys: IDBValidKey[] = [];
+      const cursorReq = store.index('timestamp').openCursor(null, 'next');
+      cursorReq.onerror = () => finish(cursorReq.error);
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          if (this.isVisible(cursor.value as { ownerKey?: string })) visibleKeys.push(cursor.primaryKey);
+          cursor.continue();
           return;
         }
-        // Delete the oldest report (lowest timestamp) to stay within the limit
-        const cursorReq = store.index('timestamp').openCursor(null, 'next');
-        cursorReq.onerror = () => finish(cursorReq.error);
-        cursorReq.onsuccess = (e) => {
-          const cursor = (e.target as IDBRequest<IDBCursorWithValue>).result;
-          if (cursor) store.delete(cursor.primaryKey);
-          store.put({ ...record, ownerKey: this.ownerKey });
-        };
+        const excess = visibleKeys.length - MAX_REPORTS + 1;
+        for (let i = 0; i < excess; i++) store.delete(visibleKeys[i]);
+        store.put({ ...record, ownerKey: this.ownerKey });
       };
     });
   }
@@ -93,15 +94,24 @@ export class ReportHistoryService {
     });
   }
 
-  async delete(id: string): Promise<void> {
+  // Deletes only a record this user can see; another user's id is left alone.
+  private async deleteOwned(storeName: string, id: string): Promise<void> {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const record = getReq.result as { ownerKey?: string } | undefined;
+        if (record && this.isVisible(record)) store.delete(id);
+      };
       tx.oncomplete = () => { db.close(); resolve(); };
       tx.onerror = () => { db.close(); reject(tx.error); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
     });
   }
+
+  delete(id: string): Promise<void> { return this.deleteOwned(STORE_NAME, id); }
 
   private async clearStore(storeName: string): Promise<void> {
     const db = await this.openDb();
@@ -145,13 +155,5 @@ export class ReportHistoryService {
     });
   }
 
-  async deleteUserAccess(id: string): Promise<void> {
-    const db = await this.openDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(UA_STORE_NAME, 'readwrite');
-      tx.objectStore(UA_STORE_NAME).delete(id);
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); reject(tx.error); };
-    });
-  }
+  deleteUserAccess(id: string): Promise<void> { return this.deleteOwned(UA_STORE_NAME, id); }
 }

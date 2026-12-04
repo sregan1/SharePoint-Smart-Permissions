@@ -510,7 +510,7 @@ By default, the web part connects to the SharePoint site where it is installed. 
 
 To audit a **different site**:
 
-1. Click **Change URL** in the banner at the top of any screen. (If an administrator has locked the site in the web part's settings, this link is not shown.)
+1. Click **Change URL** in the banner at the top of any screen. (If an administrator has locked the site in the web part's settings, this link is not shown. That only hides the control; what you can see is still limited by your own permissions.)
 2. Type or paste the full URL of the target site (e.g., `https://contoso.sharepoint.com/sites/finance`).
 3. Press **Enter** or click **Connect**.
 
@@ -584,7 +584,7 @@ A: Yes. Select the item in the Permissions Explorer, then check **Show parent pe
 ---
 
 **Q: If I toggle "Expand group members", will it lose the parent permissions I was viewing?**
-A: No. Toggling "Expand group members" refreshes the permissions in place — if parent permissions were already showing, they are re-fetched with the updated expansion setting automatically.
+A: No. Toggling "Expand group members" refreshes the permissions in place — if parent permissions were already showing, they are re-expanded with the updated setting automatically, without leaving the selected item.
 
 ---
 

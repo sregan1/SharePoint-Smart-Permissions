@@ -220,22 +220,32 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     });
   };
 
+  // The input stays responsive on large reports: the filter itself runs a beat after typing stops.
+  const [debouncedFilterText, setDebouncedFilterText] = React.useState('');
+  React.useEffect(() => {
+    const t = setTimeout(() => setDebouncedFilterText(filterText), 200);
+    return () => clearTimeout(t);
+  }, [filterText]);
+
   const filteredEntries = React.useMemo(() => {
     if (!entries) return null;
-    const lc = filterText.toLowerCase();
+    const lc = debouncedFilterText.toLowerCase();
     return entries.filter((e) => {
       if (filterUniqueOnly && !e.hasUniquePermissions) return false;
       if (filterExternalOnly && !e.uniquePermissions.some(isExternalPrincipal)) return false;
       if (filterRisk.size > 0 && !Array.from(filterRisk).some((k) => entryHasRisk(e, k))) return false;
-      if (excludeLimitedAccess && !e.uniquePermissions.some((u) => u.roles.length > 0)) return false;
-      if (excludeSharingLinks && !e.uniquePermissions.some((u) => !isSharingLinkPrincipal(u))) return false;
+      // An entry with no principals at all (permissions unreadable, or genuinely empty) has
+      // nothing for these exclusions to remove — keep it rather than hiding it.
+      const hasPrincipals = e.uniquePermissions.length > 0;
+      if (hasPrincipals && excludeLimitedAccess && !e.uniquePermissions.some((u) => u.roles.length > 0)) return false;
+      if (hasPrincipals && excludeSharingLinks && !e.uniquePermissions.some((u) => !isSharingLinkPrincipal(u))) return false;
       if (!lc) return true;
       if (e.name.toLowerCase().includes(lc)) return true;
       if (e.serverRelativeUrl.toLowerCase().includes(lc)) return true;
       if (e.uniquePermissions.some((u) => u.displayName.toLowerCase().includes(lc))) return true;
       return false;
     });
-  }, [entries, filterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   // Counts for the risk summary, over the whole result (not the filtered view) so the
   // chips stay stable while the user drills in.
@@ -261,7 +271,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   React.useEffect(() => {
     setResultsVisible(RESULTS_PAGE_SIZE);
     setExpandedKeys(new Set());
-  }, [entries, filterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   const sortedResults = React.useMemo(() => {
     if (!filteredEntries) return [];
@@ -299,18 +309,31 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   const [selectedLibraryUrls, setSelectedLibraryUrls] = React.useState<Set<string>>(new Set());
   const [librariesLoading, setLibrariesLoading] = React.useState(false);
 
-  // Auto-load library list whenever scope changes to something that uses libraries
+  // Auto-load the library list when the scan uses libraries. Keyed on that boolean, not the
+  // scope itself: switching Libraries → Folders → Files keeps the same list, so reloading
+  // it would silently reset the user's library selection.
+  const usesLibraries = scope !== 'Site';
   React.useEffect(() => {
-    if (scope === 'Site') { setAvailableLibraries([]); setSelectedLibraryUrls(new Set()); return; }
+    if (!usesLibraries) {
+      setAvailableLibraries([]);
+      setSelectedLibraryUrls(new Set());
+      setLibrariesLoading(false);
+      return;
+    }
+    // A slow response for an earlier site or setting must not land after a newer one.
+    let ignore = false;
+    const controller = new AbortController();
     setLibrariesLoading(true);
-    sp.getLibraries(siteUrl.trim(), undefined, includeHidden)
+    sp.getLibraries(siteUrl.trim(), controller.signal, includeHidden)
       .then((libs) => {
+        if (ignore) return;
         setAvailableLibraries(libs);
         setSelectedLibraryUrls(new Set(libs.map((l) => l.serverRelativeUrl)));
         setLibrariesLoading(false);
       })
-      .catch(() => { setLibrariesLoading(false); /* silent — library picker simply won't show */ });
-  }, [scope, siteUrl, includeHidden]);
+      .catch(() => { if (!ignore) setLibrariesLoading(false); /* silent — library picker simply won't show */ });
+    return () => { ignore = true; controller.abort(); };
+  }, [usesLibraries, siteUrl, includeHidden]);
 
   const toggleLibrary = (url: string): void => {
     setSelectedLibraryUrls((prev) => {
@@ -377,7 +400,11 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     compareResult.older.siteUrl !== compareResult.newer.siteUrl ||
     compareResult.older.options.scope !== compareResult.newer.options.scope ||
     !!compareResult.older.options.allSites !== !!compareResult.newer.options.allSites ||
-    !!compareResult.older.options.includeSubsites !== !!compareResult.newer.options.includeSubsites
+    !!compareResult.older.options.includeSubsites !== !!compareResult.newer.options.includeSubsites ||
+    // Reports saved before these were recorded have them undefined: treat as the defaults.
+    !!compareResult.older.options.includeHidden !== !!compareResult.newer.options.includeHidden ||
+    (compareResult.older.options.libraryUrls ?? []).slice().sort().join('|') !==
+      (compareResult.newer.options.libraryUrls ?? []).slice().sort().join('|')
   );
 
   const sortIndicator = (col: typeof historySortCol): string =>
@@ -534,7 +561,16 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
         id: Date.now().toString(),
         timestamp: new Date().toISOString(),
         siteUrl: siteUrl.trim(),
-        options: { allSites, includeSubsites, scope: scope as ReportScope, folderDepth, expandGroups },
+        options: {
+          allSites,
+          includeSubsites,
+          scope: scope as ReportScope,
+          folderDepth,
+          expandGroups,
+          includeHidden,
+          libraryUrls: options.libraryUrls,
+          incomplete: wasThrottleAborted || raDenied || scannedEntries.some((e) => e.scanIncomplete) || undefined,
+        },
         summary: {
           totalObjects: scannedEntries.length,
           uniqueCount,
@@ -579,10 +615,18 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     if (trimming) {
       result = result
         .map((e) => ({
-          ...e,
-          uniquePermissions: applyPermFilters(e.uniquePermissions, excludeLimitedAccess, filterExternalOnly, excludeSharingLinks),
+          entry: {
+            ...e,
+            uniquePermissions: applyPermFilters(e.uniquePermissions, excludeLimitedAccess, filterExternalOnly, excludeSharingLinks),
+          },
+          hadPrincipals: e.uniquePermissions.length > 0,
         }))
-        .filter((e) => e.uniquePermissions.length > 0);
+        // Drop rows the filters emptied. Rows that had no principals to begin with (unreadable
+        // permissions) stay, so the export doesn't hide what couldn't be checked — except under
+        // "external only", which is a positive filter they can't satisfy.
+        .filter(({ entry, hadPrincipals }) =>
+          entry.uniquePermissions.length > 0 || (!hadPrincipals && !filterExternalOnly))
+        .map(({ entry }) => entry);
     }
     return result;
   };
@@ -610,7 +654,12 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     if (exportableEntries.length === 0) return;
     setIsExporting(true);
     try {
-      await excel.export(exportableEntries, siteUrl.trim(), allSites);
+      // A saved report keeps its own site and scope; the form may have changed since.
+      await excel.export(
+        exportableEntries,
+        viewingSaved?.siteUrl ?? siteUrl.trim(),
+        viewingSaved?.options.allSites ?? allSites,
+      );
     } catch (err: any) {
       setError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
     } finally {
@@ -620,7 +669,11 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
 
   const handleExportCsv = (): void => {
     try {
-      excel.exportPermissionsCsv(exportableEntries, siteUrl.trim(), allSites);
+      excel.exportPermissionsCsv(
+        exportableEntries,
+        viewingSaved?.siteUrl ?? siteUrl.trim(),
+        viewingSaved?.options.allSites ?? allSites,
+      );
     } catch (err: any) {
       setError(formatString(strings.ExportErrorPrefix, err?.message ?? String(err)));
     }
@@ -631,7 +684,15 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   const handleHistoryView = (item: StoredReport): void => {
     setViewingSaved(item);
     setEntries(item.entries);
-    setScannedOptionsKey(optionsKey);
+    // Key from the saved scan's own options (same shape as optionsKey), so the
+    // "options changed" banner shows when the form differs from what was scanned.
+    setScannedOptionsKey(JSON.stringify([
+      item.options.allSites,
+      item.options.includeSubsites ?? false,
+      item.options.scope,
+      item.options.folderDepth,
+      item.options.expandGroups,
+    ]));
     setCancelled(false);
     setError('');
     setGroupPermissionDenied(false);
@@ -671,6 +732,13 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   const handleHistoryDelete = async (id: string): Promise<void> => {
     await historyService.current.delete(id).catch(() => { /* ignore */ });
     setHistoryItems((prev) => prev.filter((r) => r.id !== id));
+    // A deleted report can't stay selected for comparison.
+    setCompareSelection((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   };
 
   const scopeLabel = (s: string): string =>
@@ -822,7 +890,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                       {compareResult.diff.inheritanceChanged.map(({ entry, nowUnique }) => (
                         <tr key={`${entry.objectType}|${entry.serverRelativeUrl}`}>
                           <td className={styles.historyTd}>
-                            <Badge appearance="filled" color={typeBadgeColor(entry.objectType)} size="small">{entry.objectType}</Badge>
+                            <Badge appearance="filled" color={typeBadgeColor(entry.objectType)} size="small">{objectTypeLabel(entry.objectType)}</Badge>
                           </td>
                           <td className={styles.historyTd}>{entry.name}</td>
                           <td className={styles.historyTd}>
@@ -860,7 +928,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                         {compareResult.diff[bucket].map((entry) => (
                           <tr key={`${entry.objectType}|${entry.serverRelativeUrl}`}>
                             <td className={styles.historyTd}>
-                              <Badge appearance="filled" color={typeBadgeColor(entry.objectType)} size="small">{entry.objectType}</Badge>
+                              <Badge appearance="filled" color={typeBadgeColor(entry.objectType)} size="small">{objectTypeLabel(entry.objectType)}</Badge>
                             </td>
                             <td className={styles.historyTd}>{entry.name}</td>
                             <td className={styles.historyTd}>
@@ -1090,11 +1158,13 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
             value={folderDepth}
             min={1}
             max={10}
-            onChange={(_, d) =>
-              setFolderDepth(
-                d.value !== undefined ? d.value : parseInt(d.displayValue ?? '2', 10),
-              )
-            }
+            onChange={(_, d) => {
+              // Only a committed, finite value counts: typed text can parse to NaN, which
+              // would otherwise reach the scan as the folder depth.
+              if (typeof d.value === 'number' && isFinite(d.value)) {
+                setFolderDepth(Math.min(10, Math.max(1, Math.round(d.value))));
+              }
+            }}
             style={{ width: '80px' }}
             disabled={isBusy}
           />
@@ -1394,7 +1464,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                 onChange={(_, d) => setExcludeSharingLinks(!!d.checked)}
               />
               {(filterText || filterExternalOnly || filterUniqueOnly || filterRisk.size > 0 || excludeLimitedAccess || excludeSharingLinks) && (
-                <Body1 style={{ color: tokens.colorNeutralForeground3, marginLeft: 'auto' }}>
+                <Body1 role="status" aria-live="polite" style={{ color: tokens.colorNeutralForeground3, marginLeft: 'auto' }}>
                   {formatString(strings.ShowingOfCount, filteredEntries?.length ?? 0, entries.length)}
                 </Body1>
               )}
@@ -1406,7 +1476,8 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
             )}
             {sortedResults.length > 0 && (
               <>
-                <table className={styles.historyTable} aria-label={strings.ScanResultsLabel}>
+                <div style={{ overflowX: 'auto' }}>
+                  <table className={styles.historyTable} aria-label={strings.ScanResultsLabel}>
                   <thead>
                     <tr>
                       <th className={styles.historyTh} style={{ width: '28px' }} />
@@ -1522,6 +1593,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                     })}
                   </tbody>
                 </table>
+                </div>
                 {resultsVisible < sortedResults.length && (
                   <div style={{ textAlign: 'center' }}>
                     <Button appearance="secondary" onClick={() => setResultsVisible((c) => c + RESULTS_PAGE_SIZE)}>

@@ -98,7 +98,7 @@ Site administrators can tailor the web part in the SharePoint property pane.
 |---|---|
 | **Default view on open** | Start on Home, Permissions Report, Permissions Explorer, or User Access |
 | **Hide tools** | Remove the Permissions Report, Permissions Explorer, or User Access card from the home screen |
-| **Default site URL and lock** | Point the web part at a specific site and optionally stop viewers from changing it |
+| **Default site URL and lock** | Point the web part at a specific site and optionally hide the Change URL control. This is a convenience, not a security control: viewers can only ever see what their own account is permitted to see. |
 
 ---
 

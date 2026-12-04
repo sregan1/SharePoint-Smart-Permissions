@@ -133,6 +133,12 @@ export interface StoredReport {
     scope: ReportScope;
     folderDepth: number;
     expandGroups: boolean;
+    /** Optional: absent on reports saved before these were recorded. */
+    includeHidden?: boolean;
+    /** Libraries the scan was limited to; absent means all of them. */
+    libraryUrls?: string[];
+    /** The scan was cancelled or throttled, or some entries could not be read. */
+    incomplete?: boolean;
   };
   summary: {
     totalObjects: number;

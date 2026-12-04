@@ -496,7 +496,7 @@ export async function getSiteOwners(client: SpApiClient,
     try {
       if (signal?.aborted) return [];
       const data = await client.getJson(
-        `${siteUrl}/_api/web/AssociatedOwnerGroup/users?$select=Title,Email,IsHiddenInUI&$top=10`,
+        `${siteUrl}/_api/web/AssociatedOwnerGroup/users?$select=Title,Email,IsHiddenInUI&$top=10`, 0, signal
       );
       return valueArray(data)
         .filter((u: any) => !u.IsHiddenInUI &&

@@ -44,7 +44,8 @@ export interface PermTableProps {
 export const PermTable: React.FC<PermTableProps> = ({ users, onCheckAccess }) => {
   const styles = useStyles();
   return (
-    <table className={styles.permTable} aria-label={strings.PermissionAssignmentsLabel}>
+    <div style={{ overflowX: 'auto' }}>
+      <table className={styles.permTable} aria-label={strings.PermissionAssignmentsLabel}>
       <thead>
         <tr>
           <th className={styles.permTh}>{strings.UserGroupColumnHeader}</th>
@@ -135,5 +136,6 @@ export const PermTable: React.FC<PermTableProps> = ({ users, onCheckAccess }) =>
         })}
       </tbody>
     </table>
+    </div>
   );
 };

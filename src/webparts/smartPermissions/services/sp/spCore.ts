@@ -394,6 +394,16 @@ export class SpApiClient {
       return this.send(doRequest, attempt + 1, signal);
     }
 
+    // Gateway errors (502/504) are transient under load; a single 500 gets one retry too.
+    // They aren't throttling, so they stay off the shared gate and the circuit breaker.
+    if (
+      (resp.status === 502 || resp.status === 504 || (resp.status === 500 && attempt < 1)) &&
+      attempt < MAX_ATTEMPTS && !signal?.aborted
+    ) {
+      await sleep(Math.min(1000 * 2 ** attempt, 8000) + Math.random() * 500);
+      return this.send(doRequest, attempt + 1, signal);
+    }
+
     // A clean response means the tenant is serving us again — only a *run* of
     // throttles should trip the breaker, not throttles scattered across an
     // otherwise healthy scan.
