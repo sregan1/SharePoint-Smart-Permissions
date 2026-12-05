@@ -1,6 +1,6 @@
 # SharePoint Smart Permissions — User Guide
 
-**Version 1.7.2**
+**Version 1.7.3**
 **Applies to:** SharePoint Online
 
 ---
@@ -176,7 +176,7 @@ The results table appears below the filter bar after every scan:
 
 ### Viewing Results by User or Group
 
-Above the results table, **By object** (the default) and **By user or group** switch between two views of the same filtered results. *By user or group* lists each person and group once, with how many objects they can reach and their permission levels, most reach first. Click a name to jump back to *By object* filtered to that person or group. Counts include inherited objects, and individual people inside groups appear when **Expand group members** was on for the scan.
+Above the results table, **By object** (the default) and **By user or group** switch between two views of the same filtered results. *By user or group* lists each person and group once, with how many objects they can reach and their permission levels, most reach first. Click a name to switch to *By object* limited to that person or group. A bar above the table says who the list is filtered to and how many objects are shown, with **Clear filter** to see everything again and **Back to user and group list** to pick someone else. Counts include inherited objects, and individual people inside groups appear when **Expand group members** was on for the scan.
 
 ### New and Changed Since the Last Scan
 

@@ -16,6 +16,7 @@ import {
   Divider,
   MessageBar,
   MessageBarBody,
+  MessageBarActions,
   makeStyles,
   tokens,
 } from '@fluentui/react-components';
@@ -214,6 +215,9 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     changes: Map<string, 'new' | 'changed'>;
   } | null>(null);
   const [filterChangedOnly, setFilterChangedOnly] = React.useState(false);
+  // Set by choosing a row in the user/group view: the objects list is then limited to that one
+  // principal (exact match on its key), and a bar says so with a way to clear it.
+  const [principalFilter, setPrincipalFilter] = React.useState<{ key: string; label: string } | null>(null);
   // The same filtered results, listed by object (default) or pivoted by user/group.
   const [resultsView, setResultsView] = React.useState<'objects' | 'principals'>('objects');
   const [filterExternalOnly, setFilterExternalOnly] = React.useState(false);
@@ -245,6 +249,8 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     return entries.filter((e) => {
       if (filterUniqueOnly && !e.hasUniquePermissions) return false;
       if (filterChangedOnly && !sinceInfo?.changes.has(`${e.objectType}|${e.siteUrl}|${e.serverRelativeUrl}`)) return false;
+      if (principalFilter && !applyPermFilters(e.uniquePermissions, excludeLimitedAccess, filterExternalOnly, excludeSharingLinks)
+        .some((u) => (u.loginName || u.displayName).toLowerCase() === principalFilter.key)) return false;
       if (filterExternalOnly && !e.uniquePermissions.some(isExternalPrincipal)) return false;
       if (filterRisk.size > 0 && !Array.from(filterRisk).some((k) => entryHasRisk(e, k))) return false;
       // An entry with no principals at all (permissions unreadable, or genuinely empty) has
@@ -258,7 +264,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
       if (e.uniquePermissions.some((u) => u.displayName.toLowerCase().includes(lc))) return true;
       return false;
     });
-  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, principalFilter, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   // Counts for the risk summary, over the whole result (not the filtered view) so the
   // chips stay stable while the user drills in.
@@ -286,7 +292,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
   React.useEffect(() => {
     setResultsVisible(RESULTS_PAGE_SIZE);
     setExpandedKeys(new Set());
-  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
+  }, [entries, debouncedFilterText, filterExternalOnly, filterUniqueOnly, filterChangedOnly, sinceInfo, principalFilter, filterRisk, excludeLimitedAccess, excludeSharingLinks]);
 
   const sortedResults = React.useMemo(() => {
     if (!filteredEntries) return [];
@@ -514,6 +520,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     setViewingSaved(null);
     setSinceInfo(null);
     setFilterChangedOnly(false);
+    setPrincipalFilter(null);
     setLiveCount(0);
     setThrottleEvents(0);
     setTruncatedCollections(0);
@@ -743,6 +750,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
     setViewingSaved(item);
     setSinceInfo(null);
     setFilterChangedOnly(false);
+    setPrincipalFilter(null);
     setEntries(item.entries);
     // Key from the saved scan's own options (same shape as optionsKey), so the
     // "options changed" banner shows when the form differs from what was scanned.
@@ -1568,7 +1576,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                   onChange={(_, d) => setFilterChangedOnly(!!d.checked)}
                 />
               )}
-              {(filterText || filterExternalOnly || filterUniqueOnly || filterChangedOnly || filterRisk.size > 0 || excludeLimitedAccess || excludeSharingLinks) && (
+              {(filterText || filterExternalOnly || filterUniqueOnly || filterChangedOnly || principalFilter || filterRisk.size > 0 || excludeLimitedAccess || excludeSharingLinks) && (
                 <Body1 role="status" aria-live="polite" style={{ color: tokens.colorNeutralForeground3, marginLeft: 'auto' }}>
                   {formatString(strings.ShowingOfCount, filteredEntries?.length ?? 0, entries.length)}
                 </Body1>
@@ -1595,6 +1603,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                   setExcludeSharingLinks(v.excludeSharing);
                   setFilterRisk(new Set(v.risk as RiskKind[]));
                   setResultsView(v.resultsView);
+                  setPrincipalFilter(null);
                 }}
               />
             )}
@@ -1613,11 +1622,27 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                   size="small"
                   appearance={resultsView === 'principals' ? 'primary' : 'outline'}
                   aria-pressed={resultsView === 'principals'}
-                  onClick={() => setResultsView('principals')}
+                  onClick={() => { setPrincipalFilter(null); setResultsView('principals'); }}
                 >
                   {strings.ViewByPrincipal}
                 </Button>
               </div>
+            )}
+
+            {principalFilter && resultsView === 'objects' && (
+              <MessageBar intent="info">
+                <MessageBarBody>
+                  <strong>{formatString(strings.FilteredToPrincipalLabel, principalFilter.label, formatNumber(filteredEntries?.length ?? 0))}</strong>
+                </MessageBarBody>
+                <MessageBarActions>
+                  <Button size="small" onClick={() => setPrincipalFilter(null)}>
+                    {strings.ClearFilterButton}
+                  </Button>
+                  <Button size="small" onClick={() => { setPrincipalFilter(null); setResultsView('principals'); }}>
+                    {strings.BackToPrincipalListButton}
+                  </Button>
+                </MessageBarActions>
+              </MessageBar>
             )}
 
             {/* ── Results table ── */}
@@ -1630,7 +1655,7 @@ export const PermissionsReportView: React.FC<PermissionsReportViewProps> = ({
                 excludeLimitedAccess={excludeLimitedAccess}
                 filterExternalOnly={filterExternalOnly}
                 excludeSharingLinks={excludeSharingLinks}
-                onSelect={(name) => { setFilterText(name); setResultsView('objects'); }}
+                onSelect={(key, label) => { setPrincipalFilter({ key, label }); setResultsView('objects'); }}
               />
             )}
             {resultsView === 'objects' && sortedResults.length > 0 && (

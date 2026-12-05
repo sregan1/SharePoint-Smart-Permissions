@@ -45,8 +45,8 @@ export interface PrincipalSummaryProps {
   excludeLimitedAccess: boolean;
   filterExternalOnly: boolean;
   excludeSharingLinks: boolean;
-  /** Called with the principal's display name when a row is chosen, to show that principal's objects. */
-  onSelect: (displayName: string) => void;
+  /** Called when a row is chosen, to show that principal's objects: its stable key and its display name. */
+  onSelect: (key: string, label: string) => void;
 }
 
 // The report pivoted by who instead of by what: one row per user or group, with how many
@@ -127,7 +127,7 @@ export const PrincipalSummary: React.FC<PrincipalSummaryProps> = ({
                         style={{ minWidth: 'unset', padding: '0 4px', fontWeight: tokens.fontWeightRegular }}
                         title={formatString(strings.ShowObjectsForLabel, name)}
                         aria-label={formatString(strings.ShowObjectsForLabel, name)}
-                        onClick={() => onSelect(u.displayName || u.loginName)}
+                        onClick={() => onSelect(row.key, name)}
                       >
                         {broad ? `${broad} ${strings.TenantWideAccessSuffix}` : name}
                       </Button>

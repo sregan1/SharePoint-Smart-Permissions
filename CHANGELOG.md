@@ -4,6 +4,57 @@ All notable changes to this project are documented here.
 
 ---
 
+## [1.7.3] — 2026-12-04
+
+### Added
+
+- **Permissions Report — results by user or group**
+  A **By user or group** view lists each person and group once with how many objects
+  they can reach. Choosing a name shows only their objects, with a bar that says the
+  list is filtered and offers **Clear filter** and **Back to user and group list**.
+- **Permissions Report — new and changed since the last scan**
+  Objects that are new or changed since the previous saved scan of the same site are
+  badged and can be filtered. Saved comparisons can be downloaded with **Export comparison**.
+- **Permissions Report — Anyone links and Edit links risk filters**, and **saved views**
+  for filter combinations (kept in the browser, per user).
+- **Permissions Explorer — find by name and shareable links**
+  Search a library for a file or folder by name, and use **Copy link** to share a page
+  address that reopens the Explorer on an item.
+- **Scan defaults in the property pane** for hidden libraries, Limited Access, and
+  sharing-link settings; viewers can still override them.
+- Truncation and incomplete-comparison warnings when SharePoint limits results.
+
+### Changed
+
+- Scans read permissions in parallel within each level, capped by the concurrency setting.
+- The Explorer tree has a proper accessible structure, keeps focus when collapsing,
+  and adapts to the width of its container.
+- The Site Owner required notice on the home screen is now a standard message bar.
+- Picker icon now matches the in-app shield icon.
+- The release workflow checks that the tag matches the package version.
+
+### Fixed
+
+- Entries that could not be read were hidden by the Exclude Limited Access and
+  Exclude Sharing Links filters; they are now always shown and marked unconfirmed.
+- Unreadable permissions at the site, library, folder, or file level were shown as
+  "no access" instead of "could not read".
+- Exports used the scan root as every row's Site URL and gave no marker for unreadable rows.
+- "Show parent permissions" returned nothing on a root site collection or below a
+  library with unique permissions.
+- Group member lookups that failed were treated as empty for the rest of the scan,
+  and Microsoft Graph groups over 999 members were cut short.
+- User Access treated any error checking Microsoft 365 group ownership as "not an owner".
+- Cancelling a scan kept sending requests; throttled (500/502/504) requests are now retried.
+- Saved reports used the current form's site and options when exporting, and
+  incomplete scans were saved without flags, causing false "removed" items in comparisons.
+- Several selection races in the Explorer and out-of-order responses in User Access.
+- The web part no longer crashes when browser storage is unavailable, and follows the
+  SharePoint theme lifecycle safely.
+- History on a shared browser no longer deletes other users' saved reports.
+
+---
+
 ## [1.7.2] — 2026-11-11
 
 ### Changed

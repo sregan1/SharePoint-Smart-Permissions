@@ -660,13 +660,13 @@ const headRow = (cols) =>
 
 function reportCompletePage() {
   const rows = [
-    ['Folder', 'Executive Reports', '/sites/Marketing/Campaign Documents/Executive Reports', 'Marketing Owners, CEO-Group', 'Full Control'],
-    ['File', 'Board_Deck_Oct.pptx', '/sites/Marketing/Campaign Documents/Executive Reports/Board_Deck_Oct.pptx', 'CEO-Group', 'Full Control'],
-    ['Folder', 'Press Releases', '/sites/Marketing/Campaign Documents/Press Releases', 'Everyone except external users', 'Read'],
-    ['File', 'Annual_Report_2025.pdf', '/sites/Marketing/Marketing Assets/Annual_Report_2025.pdf', 'Everyone', 'Read'],
+    ['Folder', 'Executive Reports', '/sites/Marketing/Campaign Documents/Executive Reports', 'Marketing Owners, CEO-Group', 'Full Control', 'Changed'],
+    ['File', 'Board_Deck_Oct.pptx', '/sites/Marketing/Campaign Documents/Executive Reports/Board_Deck_Oct.pptx', 'CEO-Group', 'Full Control', 'New'],
+    ['Folder', 'Press Releases', '/sites/Marketing/Campaign Documents/Press Releases', 'Everyone except external users', 'Read', ''],
+    ['File', 'Annual_Report_2025.pdf', '/sites/Marketing/Marketing Assets/Annual_Report_2025.pdf', 'Everyone', 'Read', ''],
   ];
   const tr = rows.map((r) => `<tr style="border-bottom:1px solid #EDEBE9;">
-      <td style="padding:8px 12px;">${typeBadge(r[0])}</td><td style="padding:8px 12px;font-size:13px;">${r[1]}</td>
+      <td style="padding:8px 12px;">${typeBadge(r[0])}</td><td style="padding:8px 12px;font-size:13px;">${r[1]} ${r[5] ? pill(r[5], r[5] === 'New' ? '#DFF6DD' : '#FFF4CE', r[5] === 'New' ? '#107C10' : '#7D4A00') : ''}</td>
       <td style="padding:8px 12px;font-size:12px;color:#605E5C;">${r[2]}</td>
       <td style="padding:8px 12px;font-size:12px;">${r[3]} ${permBadge(r[4])}</td>
       <td style="padding:8px 12px;font-size:12px;color:#0078D4;white-space:nowrap;">Open &nbsp; Copy</td></tr>`).join('');
@@ -678,10 +678,87 @@ function reportCompletePage() {
     </div>
     <div style="margin-bottom:6px;font-size:14px;font-weight:600;">Risk summary</div>
     <div style="display:flex;gap:8px;margin-bottom:16px;">
-      ${btn('Everyone access (2)', true, true)} ${btn('External users (1)', false, true)} ${btn('Full Control, non-owners (3)', true, true)} ${btn('Unconfirmed (1)', false, true)}
+      ${btn('Everyone access (2)', true, true)} ${btn('External users (1)', false, true)} ${btn('Full Control, non-owners (3)', true, true)} ${btn('Anyone links (1)', false, true)} ${btn('Edit links (1)', false, true)} ${btn('Unconfirmed (1)', false, true)}
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+      <span style="font-size:12px;color:#605E5C;">Results</span>
+      <span style="display:inline-flex;">
+        <span style="padding:3px 12px;border-radius:4px 0 0 4px;font-size:12px;font-weight:600;font-family:${font};background:#0078D4;color:#fff;border:1px solid #0078D4;">By object</span>
+        <span style="padding:3px 12px;border-radius:0 4px 4px 0;font-size:12px;font-family:${font};background:#fff;color:#323130;border:1px solid #d1d1d1;border-left:none;">By user or group</span>
+      </span>
+      <span style="margin-left:12px;font-size:12px;color:#605E5C;">&#9745; New or changed since 2026-11-11</span>
+      <span style="margin-left:auto;display:inline-flex;gap:6px;align-items:center;">
+        <span style="font-size:12px;color:#605E5C;">Saved views</span>
+        <span style="padding:3px 10px;border:1px solid #d1d1d1;border-radius:4px;font-size:12px;font-family:${font};min-width:130px;display:inline-block;">Guests and links &#9662;</span>
+        ${btn('Save view', false, true)}
+      </span>
     </div>
     <div style="border-top:1px solid #EDEBE9;padding-top:14px;margin-bottom:10px;font-size:13px;color:#605E5C;">Showing 4 of 5 entries with unique permissions</div>
     <table style="width:100%;border-collapse:collapse;">${headRow(['Type', 'Name', 'Path', 'Users / Groups', ''])}<tbody>${tr}</tbody></table>`, 960);
+}
+
+function explorerCurrentPage() {
+  const crumb = (t) => `<span style="font-size:11px;color:#605E5C;width:12px;display:inline-block;">${t}</span>`;
+  const item = (indent, arrow, icon, name, extra, selected, bold) =>
+    `<div style="display:flex;align-items:center;gap:5px;padding:5px 6px 5px ${indent}px;border-radius:3px;font-size:13px;${selected ? 'background:#EFF6FC;' : ''}">
+      ${crumb(arrow)}<span style="font-size:16px;">${icon}</span>
+      <span style="flex:1;${bold ? 'font-weight:600;' : ''}">${name}</span>${extra || ''}</div>`;
+  const hit = (icon, name, path, active) =>
+    `<div style="display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:13px;${active ? 'background:#EFF6FC;' : ''}border-bottom:1px solid #F3F2F1;">
+      <span style="font-size:15px;">${icon}</span><span style="font-weight:600;">${name}</span>
+      <span style="font-size:11px;color:#605E5C;">${path}</span></div>`;
+  const check = (label, on) =>
+    `<span style="display:inline-flex;align-items:center;gap:6px;font-size:13px;margin-right:18px;">
+      <span style="width:16px;height:16px;border:1.5px solid ${on ? '#0078D4' : '#d1d1d1'};border-radius:2px;background:${on ? '#0078D4' : '#fff'};color:#fff;font-size:12px;line-height:13px;text-align:center;">${on ? '&#10003;' : ''}</span>${label}</span>`;
+  const row = (name, sub, type, level, icon) =>
+    `<tr style="border-bottom:1px solid #F3F2F1;">
+      <td style="padding:8px 8px 8px 0;font-size:13px;"><div style="display:flex;gap:7px;"><span style="font-size:15px;">${icon}</span>
+        <div><div>${name}</div>${sub ? `<div style="font-size:11px;color:#605E5C;">${sub}</div>` : ''}</div></div></td>
+      <td style="padding:8px;font-size:13px;color:#605E5C;">${type}</td>
+      <td style="padding:8px 0 8px 8px;">${permBadge(level)}</td></tr>`;
+  return shell(`
+    ${backButton()}
+    <h1 style="font-size:22px;font-weight:600;margin-bottom:4px;">Permissions Explorer</h1>
+    <div style="font-size:13px;color:#0078D4;margin-bottom:14px;">Connected &mdash; 4 libraries found</div>
+    <div style="font-size:13px;font-weight:600;margin-bottom:4px;">Library</div>
+    <div style="display:inline-flex;align-items:center;gap:8px;border:1px solid #d1d1d1;border-radius:4px;padding:6px 10px;font-size:13px;min-width:200px;margin-bottom:12px;">Campaign Documents<span style="margin-left:auto;color:#605E5C;font-size:10px;">&#9660;</span></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
+      <span style="display:inline-flex;align-items:center;gap:6px;border:1px solid #d1d1d1;border-radius:4px;padding:5px 10px;font-size:13px;width:320px;">&#128269; <span>budget</span></span>
+      ${btn('Search')}
+    </div>
+    <div style="border:1px solid #EDEBE9;border-radius:4px;width:520px;margin-bottom:12px;">
+      ${hit('&#128215;', 'Budget_Confidential.xlsx', '/Q4 Launch', true)}
+      ${hit('&#128193;', 'Budget Archive', '/Archive', false)}
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;">
+      ${btn('&#8801; Unique permissions only')} ${btn('&#128100; External users only')}
+    </div>
+    <div style="display:flex;border-top:1px solid #EDEBE9;height:340px;margin:0 -24px -24px;">
+      <div style="width:295px;border-right:1px solid #EDEBE9;padding:6px 4px;flex-shrink:0;">
+        ${item(6, '&#9660;', '&#128193;', 'Campaign Documents', '<span style="font-size:13px;color:#0078D4;">&#8857;</span>', false, false)}
+        ${item(24, '&#9660;', '&#128193;', 'Q4 Launch', `<span style="font-size:13px;color:#0078D4;">&#8857;</span> ${uniqueBadge()}`, false, false)}
+        ${item(42, '', '&#128215;', 'Budget_Confidential.xlsx', uniqueBadge(), true, true)}
+        ${item(42, '', '&#128221;', 'Campaign_Brief.docx', '', false, false)}
+        ${item(24, '&#9654;', '&#128193;', 'Q1 Planning', '', false, false)}
+        ${item(24, '&#9654;', '&#128193;', 'Archive', '', false, false)}
+      </div>
+      <div style="flex:1;padding:14px 16px;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+          <span style="font-size:15px;font-weight:600;">Budget_Confidential.xlsx</span>
+          ${pill('Unique permissions', '#FFF4CE', '#7D4A00')}
+          <span style="font-size:12px;color:#0078D4;">&#10697; Copy link</span>
+        </div>
+        <div style="margin-bottom:12px;">${check('Expand group members', false)}${check('Show parent permissions', true)}</div>
+        <table style="width:100%;border-collapse:collapse;">
+          <thead><tr style="border-bottom:1px solid #EDEBE9;text-align:left;font-size:12px;">
+            <th style="padding:6px 8px 8px 0;">User / Group</th><th style="padding:6px 8px 8px;width:80px;">Type</th><th style="padding:6px 0 8px 8px;width:120px;">Permission Level</th></tr></thead>
+          <tbody>
+            ${row('Marketing Owners', '', 'SP Group', 'Full Control', '&#128101;')}
+            ${row('Jane Doe', 'jane.doe@contoso.com', 'User', 'Full Control', '&#128100;')}
+          </tbody>
+        </table>
+      </div>
+    </div>`, 960);
 }
 
 function userAccessCompletePage() {
@@ -737,14 +814,15 @@ async function main() {
   // README / docs screenshots
   const docsShots = [
     ['01_home.png', homePage, { width: 1000, height: 620 }],
-    ['04_report_complete.png', reportCompletePage, { width: 960, height: 520 }],
+    ['04_report_complete.png', reportCompletePage, { width: 960, height: 580 }],
+    ['05_explorer.png', explorerCurrentPage, { width: 960, height: 640 }, 2],
     ['07_user_access_complete.png', userAccessCompletePage, { width: 1100, height: 640 }],
     ['10_report_history.png', reportHistoryPage, { width: 960, height: 440 }],
   ];
 
-  for (const [filename, htmlFn, vp] of docsShots) {
+  for (const [filename, htmlFn, vp, scale] of docsShots) {
     const pg = await browser.newPage();
-    await pg.setViewport(vp);
+    await pg.setViewport({ ...vp, deviceScaleFactor: scale || 1 });
     await pg.setContent(htmlFn(), { waitUntil: 'networkidle0' });
     await pg.screenshot({ path: path.join(DOCS_OUT, filename), clip: { x: 0, y: 0, width: vp.width, height: vp.height } });
     await pg.close();

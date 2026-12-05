@@ -151,6 +151,9 @@ declare interface ISmartPermissionsWebPartStrings {
   BackToHistoryButton: string;
   ComparingLabel: string;
   CompareMismatchWarning: string;
+  FilteredToPrincipalLabel: string;
+  ClearFilterButton: string;
+  BackToPrincipalListButton: string;
   ChangedSinceLabel: string;
   BadgeNew: string;
   BadgeChanged: string;
